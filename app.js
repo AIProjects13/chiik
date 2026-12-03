@@ -5454,7 +5454,7 @@ const ACTIONS = {
     'consejo-cerrar': () => { state.consejo = null; render(); },
     'consejo-visto': () => {
         const c = state.consejo;
-        if (c) guardarPref(`granjas.consejo.${(state.me || {}).ID || ''}.${c.clave}`, today());
+        if (c) guardarPref(`granjas.consejo.${uidCuenta()}.${c.clave}`, today());
         state.consejo = consejosPersonales()[0] || null;
         render();
     },
@@ -5912,28 +5912,40 @@ const CONSEJOS = [
     'Calcule el costo de alimento por docena o por kg de huevo: ayuda a decidir sus compras.',
 ];
 /**
- * Consejos de uso de la app (4.3.0, punto 7 del feedback): qué puede aprovechar el usuario y no todos
- * usan. Se alternan con las buenas prácticas de arriba, una de cada clase. Más adelante, a estos se
- * sumarán los que salgan de lo que cada cuenta no está usando.
+ * Las herramientas que ya tiene pagadas, en palabras suyas y diciendo dónde está cada una. Se
+ * muestran mientras CHIIK junta los datos: el cliente pidió aprovechar esa espera para enseñarlas.
  */
 const CONSEJOS_APP = [
-    'Anote el huevo sucio del día: la app lo resta sola y le muestra el porcentaje, para ver si está subiendo.',
-    'Registre el pesaje de una muestra cada semana: la app lo compara con la guía de su línea genética y le dice si va bajo, dentro o sobre.',
-    'Complete la edad de las aves al iniciar el lote: sin ese dato no se puede comparar nada con la tabla de la guía.',
-    'Anote la temperatura y la humedad de las horas de más calor: la app calcula el índice de estrés calórico y le avisa del nivel.',
-    'Suba sus resultados de serología: la app los grafica por enfermedad y le calcula cuándo vacunar.',
-    'Anote sus compras de concentrado con su costo: así la app le dice cuánto le cuesta el quintal y cuánto va gastando.',
-    'Use "Comparar lotes" para ver, lado a lado, cuál de sus naves va mejor en el mismo rango de fechas.',
-    'Filtre por sector, nave o lote antes de ver el dashboard: los mismos datos le cuentan otra historia.',
-    'Si lleva sus datos en una hoja de cálculo, puede subirlos de una vez con la plantilla; la app le avisa fila por fila si algo no cuadra.',
-    'Con "Mi formato semanal" puede ingresar toda una semana de una sola vez, como la apunta en la galera.',
-    'Descargue en Excel cualquier tabla que esté viendo, con los filtros ya aplicados.',
-    'Baje cualquier gráfica como imagen para pegarla en su informe o mandarla por mensaje.',
-    'Revise el resumen de granjas: le dice de un vistazo cuál granja lleva días sin registrar datos.',
-    'Dé acceso a su encargado de granja: él anota los datos del día y usted los revisa desde donde esté.',
-    'Anote también las otras salidas (descarte, venta): si no, la cuenta de aves vivas se le va a ir subiendo.',
-    'Las columnas que dicen "tabla" las llena la app con la guía oficial de su línea genética; usted no tiene que buscarlas.',
-    'En el menú, al final, está el manual de uso con cada pantalla explicada.',
+    { texto: 'Anote el huevo sucio del día: CHIIK lo resta solo y le muestra el porcentaje, para ver si está subiendo.', donde: 'Registros → Nuevo registro de postura' },
+    { texto: 'Registre el pesaje de una muestra cada semana: CHIIK lo compara con la guía de su línea genética y le dice si va bajo, dentro o sobre.', donde: 'Pesajes → Nuevo pesaje' },
+    { texto: 'Complete la edad de las aves al iniciar el lote: sin ese dato no se puede comparar nada con la tabla de la guía.', donde: 'Mi granja → Iniciar lote' },
+    { texto: 'Anote la temperatura y la humedad de las horas de más calor: CHIIK calcula el índice de estrés calórico y le avisa del nivel.', donde: 'Estrés calórico → Nueva lectura' },
+    { texto: 'Suba sus resultados de serología: CHIIK los grafica por enfermedad y le calcula cuándo revisar la vacunación.', donde: 'Serología → Nuevo muestreo' },
+    { texto: 'Anote sus compras de concentrado con su costo: así sabe cuánto le cuesta el quintal y cuánto lleva gastado.', donde: 'Concentrado → Nueva compra' },
+    { texto: 'Vea lado a lado cuál de sus naves va mejor en el mismo rango de fechas.', donde: 'Comparar lotes' },
+    { texto: 'Filtre por sector, nave o lote antes de ver el dashboard: los mismos datos le cuentan otra historia.', donde: 'La franja de filtros, arriba de cada pantalla' },
+    { texto: 'Si lleva sus datos en una hoja de cálculo, puede subirlos de una vez con la plantilla; CHIIK le avisa fila por fila si algo no cuadra.', donde: 'Registros → Cargar desde Excel' },
+    { texto: 'Puede ingresar toda una semana de una sola vez, como la apunta en la galera.', donde: 'Registros → Mi formato semanal (postura)' },
+    { texto: 'Descargue en Excel cualquier tabla que esté viendo, con los filtros ya aplicados.', donde: 'El botón Excel de cada tabla' },
+    { texto: 'Baje cualquier gráfica como imagen para pegarla en su informe o mandarla por mensaje.', donde: 'El botón de imagen de cada gráfica' },
+    { texto: 'Revise de un vistazo cuál granja lleva días sin registrar datos.', donde: 'Resumen de granjas (administración)' },
+    { texto: 'Dé acceso a su encargado de granja: él anota los datos del día y usted los revisa desde donde esté.', donde: 'Usuarios → Nuevo usuario' },
+    { texto: 'Anote también las otras salidas (descarte, venta): si no, la cuenta de aves vivas se le va a ir subiendo.', donde: 'Registros → Nuevo registro' },
+    { texto: 'Las columnas que dicen «tabla» las llena CHIIK con la guía oficial de su línea genética; usted no tiene que buscarlas.', donde: 'Registros y Dashboard' },
+    { texto: 'Cada cambio queda anotado con quién lo hizo y por qué: puede revisarlo cuando quiera.', donde: 'Bitácora' },
+    { texto: 'El manual explica pantalla por pantalla, con imágenes.', donde: 'Al final del menú' },
+];
+/**
+ * Lo nuevo de esta versión. Es lo primero que se muestra mientras carga: así el usuario se entera de
+ * los cambios sin tener que buscarlos. Al publicar una versión nueva se cambia esta lista.
+ */
+const NOVEDADES = [
+    { texto: 'Ahora puede anotar el huevo sucio del día: CHIIK lo resta solo y le calcula el porcentaje, el % de postura y la conversión con el huevo limpio.', donde: 'Registros → Nuevo registro de postura' },
+    { texto: 'La conversión de postura ahora se mide en kg de alimento por caja de 360 huevos (30 docenas), que es como se compra y se vende.', donde: 'Dashboard de postura' },
+    { texto: 'Puede ingresar varias galeras y varios días de una sola vez, en una cuadrícula como la de Excel pero dentro de la app.', donde: 'Registros → Varias galeras a la vez' },
+    { texto: 'Las columnas «tabla» e «ideal» ya no se escriben a mano: las llena CHIIK con la guía oficial de su línea genética.', donde: 'Registros y Dashboard' },
+    { texto: 'CHIIK ahora le dice, de 0 a 100, cuánto está aprovechando la app cada granja y qué le falta para subirlo.', donde: 'Resumen de granjas (administración)' },
+    { texto: 'El huevo por tamaño (piwi, mediano, grande y extragrande) se compara con lo que publica la guía de su línea.', donde: 'Dashboard de postura' },
 ];
 /**
  * Consejos personalizados (4.3.0, punto 7 fase 2). El servidor manda, en el snapshot, las partes más
@@ -5958,20 +5970,33 @@ const USO_DONDE = {
         texto: c => `En ${c.granja} hay campos del registro diario que nunca se llenan (${c.detalle}). Cada campo vacío es un indicador que la app no le puede calcular.` },
 };
 const DIAS_CONSEJO_REVISADO = 30;
-/** Los consejos de esta cuenta que no estén marcados como "ya revisado" hace poco. */
-function consejosPersonales() {
+/** La cuenta con la que se entró. Sirve antes de que lleguen los datos, en la pantalla de carga. */
+const uidCuenta = () => (state.user && (state.user.uid || state.user.email)) || (state.me && state.me.ID) || '';
+/**
+ * Los consejos de esta cuenta que no estén marcados como "ya revisado" hace poco. Los del último
+ * ingreso quedan guardados en el navegador, para poder mostrarlos **mientras carga**, que es cuando
+ * el usuario está esperando; los datos frescos llegan con el resto de la información.
+ */
+function guardarConsejosUso() {
     const lista = (state.db && state.db.consejosUso) || [];
-    const hoy = new Date().toISOString().slice(0, 10);
+    guardarPref(`granjas.consejosUso.${uidCuenta()}`, JSON.stringify(lista));
+}
+function consejosPersonales() {
+    let lista = (state.db && state.db.consejosUso) || [];
+    if (!lista.length) {
+        try { lista = JSON.parse(leerPref(`granjas.consejosUso.${uidCuenta()}`, '[]')) || []; } catch { lista = []; }
+    }
+    const hoy = today();
     return lista.filter((c) => {
-        if (!USO_DONDE[c.k]) return false;
-        const visto = leerPref(`granjas.consejo.${(state.me || {}).ID || ''}.${c.clave}`, '');
+        if (!c || !USO_DONDE[c.k]) return false;
+        const visto = leerPref(`granjas.consejo.${uidCuenta()}.${c.clave}`, '');
         return !visto || visto <= addDays(hoy, -DIAS_CONSEJO_REVISADO);
     });
 }
 
 // `turno` arranca al azar: la carga suele durar menos que los 7 segundos del cambio, así que si
 // empezara siempre igual, una clase de consejo no se vería nunca.
-const carga = { pct: 0, timer: null, consejos: null, usados: [], usadosApp: [], turno: Math.floor(Math.random() * 2) };
+const carga = { pct: 0, timer: null, consejos: null, usados: {}, turno: Math.floor(Math.random() * 4) };
 function pintarCarga() {
     const p = Math.round(carga.pct);
     const relleno = $('#carga-relleno');
@@ -5979,33 +6004,56 @@ function pintarCarga() {
     $('#carga-pct') && ($('#carga-pct').textContent = `${p} %`);
     $('#carga-barra')?.setAttribute('aria-valuenow', String(p));
 }
+/**
+ * Qué se muestra mientras CHIIK junta los datos (puede tardar). El cliente pidió aprovechar esa
+ * espera para enseñar lo nuevo y las herramientas que ya tiene pagadas. Se turnan cuatro clases:
+ * novedad de la versión → algo de SU granja (si la cuenta lo tiene) → una herramienta → una buena
+ * práctica avícola. Dentro de cada clase no se repite ninguna hasta haberlas mostrado todas.
+ */
+function tomarSinRepetir(clave, n) {
+    if (!carga.usados[clave] || carga.usados[clave].length >= n) carga.usados[clave] = [];
+    const libres = Array.from({ length: n }, (_, i) => i).filter(i => !carga.usados[clave].includes(i));
+    const i = libres[Math.floor(Math.random() * libres.length)];
+    carga.usados[clave].push(i);
+    return i;
+}
+function tarjetaDeCarga() {
+    const personales = consejosPersonales();
+    const orden = ['novedad', personales.length ? 'personal' : 'herramienta', 'herramienta', 'practica'];
+    const clase = orden[carga.turno % orden.length];
+    carga.turno += 1;
+    if (clase === 'novedad') {
+        const n = NOVEDADES[tomarSinRepetir('novedad', NOVEDADES.length)];
+        return { icono: 'plus', tipo: 'Nuevo en CHIIK', texto: n.texto, pie: n.donde ? `Dónde: ${n.donde}` : '' };
+    }
+    if (clase === 'personal') {
+        const c = personales[tomarSinRepetir('personal', personales.length)];
+        const d = USO_DONDE[c.k];
+        return { icono: 'trending-up', tipo: 'Para su granja', texto: d.texto(c), pie: `Dónde: ${d.donde}` };
+    }
+    if (clase === 'herramienta') {
+        const h = CONSEJOS_APP[tomarSinRepetir('herramienta', CONSEJOS_APP.length)];
+        return { icono: 'book-open', tipo: 'Aproveche la app', texto: h.texto, pie: h.donde ? `Dónde: ${h.donde}` : '' };
+    }
+    return { icono: 'bird', tipo: 'Buena práctica', texto: CONSEJOS[tomarSinRepetir('practica', CONSEJOS.length)], pie: '' };
+}
 function siguienteConsejo() {
     const caja = $('#consejo');
     if (!caja) return;
-    // Se turnan: una buena práctica avícola y un consejo de uso de la app. Dentro de cada clase no se
-    // repite ninguno hasta haberlos mostrado todos.
-    // Si la cuenta tiene consejos personalizados, salen dos de cada tres vueltas (el cliente los pidió
-    // más seguido que los genéricos); si no, se turnan una buena práctica y un consejo de uso.
-    const personales = consejosPersonales();
-    const vuelta = carga.turno;
-    carga.turno += 1;
-    if (personales.length && vuelta % 3 !== 2) {
-        const c = personales[Math.floor(vuelta / 3) % personales.length];
-        $('#consejo-tipo') && ($('#consejo-tipo').textContent = 'Aproveche la app');
-        $('#consejo-texto').textContent = USO_DONDE[c.k].texto(c);
+    const t = tarjetaDeCarga();
+    const pintar = () => {
+        $('#consejo-icono').innerHTML = ico(t.icono);
+        $('#consejo-tipo').textContent = t.tipo;
+        $('#consejo-texto').textContent = t.texto;
+        const pie = $('#consejo-pie');
+        pie.textContent = t.pie || '';
+        pie.hidden = !t.pie;
         caja.hidden = false;
-        return;
-    }
-    const app = vuelta % 2 === 1;
-    const lista = app ? CONSEJOS_APP : CONSEJOS;
-    const clave = app ? 'usadosApp' : 'usados';
-    if (carga[clave].length >= lista.length) carga[clave] = [];
-    const libres = lista.map((_, i) => i).filter(i => !carga[clave].includes(i));
-    const i = libres[Math.floor(Math.random() * libres.length)];
-    carga[clave].push(i);
-    $('#consejo-tipo') && ($('#consejo-tipo').textContent = app ? 'Aproveche la app' : 'Buena práctica');
-    $('#consejo-texto').textContent = lista[i];
-    caja.hidden = false;
+        requestAnimationFrame(() => caja.classList.remove('is-cambiando'));
+    };
+    if (caja.hidden) { pintar(); return; }
+    caja.classList.add('is-cambiando');   // se cambia con un fundido, no de golpe
+    setTimeout(pintar, 200);
 }
 function iniciarCarga(texto) {
     if (texto) $('#loading-text').textContent = texto;
@@ -6014,7 +6062,7 @@ function iniciarCarga(texto) {
     pintarCarga();
     siguienteConsejo();
     carga.timer = setInterval(() => { carga.pct += (95 - carga.pct) * 0.025; pintarCarga(); }, 120);
-    carga.consejos = setInterval(siguienteConsejo, 7000);
+    carga.consejos = setInterval(siguienteConsejo, 6000);
 }
 async function terminarCarga() {
     clearInterval(carga.timer); clearInterval(carga.consejos);
@@ -6030,6 +6078,7 @@ async function bootSession(forceRefresh = false) {
     iniciarCarga('Cargando su información…');
     try {
         await loadSnapshot({ forceRefresh });
+        guardarConsejosUso();   // para poder mostrarlos en la próxima carga, mientras espera
         await terminarCarga();
         if (state.mustChangePassword) return showPasswordScreen();
         state.consejo = consejosPersonales()[0] || null;
