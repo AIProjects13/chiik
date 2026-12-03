@@ -100,6 +100,9 @@ const state = {
     sort: {},
     q: {},
     audit: null,
+    marca: null,             // marca viva que señala dónde se ingresa un dato (4.3.0)
+    consejo: null,           // consejo personalizado de uso de esta sesión (4.3.0)
+    resGranja: '',           // Resumen de granjas: granja abierta en el desglose de aprovechamiento
     ddOpen: false,
     registros: new Map(),    // RegistroID → registro visible (para las acciones de la tabla)
     pesajes: new Map(),      // PesajeID → pesaje visible
@@ -600,7 +603,7 @@ function aggregate(regs, campos, keyFn) {
     regs.forEach((r) => {
         const k = keyFn(r);
         let g = map.get(k);
-        if (!g) { g = { key: k, n: 0, s: {}, c: {}, w: {}, wd: {}, last: new Map(), alim: 0, gan: 0, qqDoc: 0, huevos: 0 }; map.set(k, g); }
+        if (!g) { g = { key: k, n: 0, s: {}, c: {}, w: {}, wd: {}, last: new Map(), alim: 0, gan: 0, qqDoc: 0, huevos: 0, sucio: 0, recogidos: 0 }; map.set(k, g); }
         g.n++;
         const aves = toNum(r.NumeroAves);
         campos.forEach((c) => {
@@ -612,9 +615,12 @@ function aggregate(regs, campos, keyFn) {
         });
         const alim = toNum(r.AlimentoKg), gan = toNum(r.GananciaKg);
         if (alim !== null && gan > 0) { g.alim += alim; g.gan += gan; }
-        // Postura: alimento por docena = Σ alimento ÷ (Σ huevos ÷ 12), de los días con ambos datos.
-        const qq = toNum(r.ConsumoQuintalesTotal), hv = toNum(r.PosturaNominal);
+        // Postura: alimento por docena = Σ alimento ÷ (Σ huevo limpio ÷ 12), de los días con ambos datos.
+        const qq = toNum(r.ConsumoQuintalesTotal), hv = toNum(r.HuevoLimpio) ?? toNum(r.PosturaNominal);
         if (qq !== null && hv > 0) { g.qqDoc += qq; g.huevos += hv; }
+        // Huevo sucio: su porcentaje se agrega como Σ sucio ÷ Σ huevos recogidos (ponderado).
+        const suc = toNum(r.HuevoSucio), rec = toNum(r.PosturaNominal);
+        if (suc !== null && rec > 0) { g.sucio += suc; g.recogidos += rec; }
         const prev = g.last.get(claveLote(r));
         if (!prev || String(r.Fecha) > String(prev.Fecha)) g.last.set(claveLote(r), r);
     });
@@ -630,6 +636,9 @@ function gAvg(g, k) {
     if (!g) return null;
     if (k === 'ConversionAlimenticia' && g.gan > 0) return g.alim / g.gan;
     if (k === 'AlimentoPorDocena') return g.huevos > 0 ? g.qqDoc * KG_QUINTAL * 1000 / (g.huevos / 12) : null;
+    if (k === 'HuevoSucioPorcentaje') return g.recogidos > 0 ? g.sucio / g.recogidos * 100 : null;
+    // Conversión de postura: Σ kg de alimento ÷ Σ cajas de huevo limpio.
+    if (k === 'AlimentoPorCaja') return g.huevos > 0 ? g.qqDoc * KG_QUINTAL / (g.huevos / huevosPorCaja()) : null;
     if (k === 'MortalidadAcumuladaPorcentaje') {
         let m = 0, ini = 0;
         g.last.forEach((r) => { const a = toNum(r.MortalidadAcumulada), i = toNum(r.AvesIniciales); if (a !== null && i > 0) { m += a; ini += i; } });
@@ -649,6 +658,16 @@ function gShow(g, c) {
     return c.peso ? round(enUnidad(v), decimalesPeso()) : round(v);
 }
 const KG_QUINTAL = 45.359237;
+/**
+ * "· tabla 112 g" para las tarjetas: el valor que publica la guía de la línea genética en el rango.
+ * Si la guía no publica ese dato (o la línea no tiene tabla), devuelve texto vacío: no se inventa nada.
+ */
+function refTabla(tot, k, etiqueta, unidad = '', dec = 1) {
+    const v = gAvg(tot, k);
+    return v === null || v === undefined ? '' : ` · ${etiqueta} ${fmtNum(round(v, dec))}${unidad}`;
+}
+/** Huevos de una caja: lo dice el servidor (360 = 30 docenas); 360 de respaldo si aún no llegó. */
+const huevosPorCaja = () => toNum(state.db?.huevosPorCaja) || 360;
 function round(v, d = 2) { return v === null || v === undefined ? null : Math.round(v * 10 ** d) / 10 ** d; }
 
 /** Gráficos por línea: [campo, nombre de la serie, color, punteada]. Los pesos usan la unidad elegida. */
@@ -670,8 +689,8 @@ const CHARTS = {
     Postura: [
         { id: 'postura', title: 'Postura / huevo (%)', icon: 'egg', unit: '%', type: 'area', series: [['PosturaPorcentaje', 'Postura real', 'primary'], ['PosturaTabla', 'Tabla', 'tabla', true]] },
         { id: 'huevo', title: 'Clasificación de huevo', icon: 'chart-column', type: 'bar', stack: true, series: [['HuevoPiwi', 'Piwi', 'o1'], ['HuevoMediano', 'Mediano', 'o2'], ['HuevoGrande', 'Grande', 'o3'], ['HuevoExtragrande', 'Extragrande', 'o4']] },
-        { id: 'docena', title: 'Alimento por docena de huevos', icon: 'wheat', type: 'line', peso: true, series: [['AlimentoPorDocena', 'Alimento por docena', 'primary']] },
-        { id: 'conversion', title: 'Conversión (kg alimento / kg huevo)', icon: 'wheat', type: 'line', series: [['ConversionAlimenticia', 'kg de alimento por kg de huevo', 'primary']] },
+        { id: 'caja', title: 'Conversión alimenticia (kg de alimento por caja de huevo)', icon: 'wheat', type: 'line', series: [['AlimentoPorCaja', 'kg de alimento por caja', 'primary']] },
+        { id: 'sucio', title: 'Huevo sucio (%)', icon: 'egg', unit: '%', type: 'line', series: [['HuevoSucioPorcentaje', 'Huevo sucio del día', 'primary']] },
     ].concat(CHARTS_ZOO.filter(c => c.id !== 'conversion')),
     Incubadora: [
         { id: 'nacimiento', title: '% de nacimiento', icon: 'egg', unit: '%', type: 'area', series: [['PorcentajeNacimiento', 'Nacimiento ÷ huevo incubable', 'primary']] },
@@ -910,8 +929,54 @@ function render() {
     $('#page-title').textContent = view === 'granja' && !varias() ? 'Mi granja' : v.title;
     document.title = `${$('#page-title').textContent} · CHIIK`;
     $$('#nav a').forEach(a => a.classList.toggle('is-active', a.dataset.view === view || (view === 'granja' && a.dataset.view === 'granjas')));
-    $('#view').innerHTML = avisoEmpresa() + v.render(param);
+    $('#view').innerHTML = avisoEmpresa() + avisoConsejo() + v.render(param);
     mountCharts();
+    aplicarMarca();
+}
+
+/**
+ * Consejo personalizado de uso (4.3.0, punto 7 fase 2): sale una vez por sesión, arriba de la
+ * pantalla, con el botón que lleva a donde se ingresa ese dato y lo marca, y con "ya revisado".
+ */
+function avisoConsejo() {
+    const c = state.consejo;
+    const d = c && USO_DONDE[c.k];
+    if (!d) return '';
+    return `<div class="card consejo-uso"><div class="card-head"><h3>${ico('trending-up')}Aproveche la app</h3>
+        <button type="button" class="btn btn-sm" data-action="consejo-cerrar">${ico('x')}Ahora no</button></div>
+        <p>${esc(d.texto(c))}</p>
+        <div class="row"><button type="button" class="btn btn-primary" data-action="consejo-donde">${ico('arrow-up-right')}Mostrar dónde se ingresa</button>
+        <button type="button" class="btn" data-action="consejo-visto">${ico('check')}Ya revisado</button></div></div>`;
+}
+/**
+ * Marca el botón o el campo que el consejo señala. La pantalla pide sus datos y se vuelve a dibujar,
+ * así que la marca se guarda con su vencimiento y se repinta en cada dibujo hasta que se vence.
+ */
+function marcarDonde(sel, segundos = 10) {
+    state.marca = { sel, hasta: Date.now() + segundos * 1000 };
+    aplicarMarca();
+}
+function aplicarMarca() {
+    const m = state.marca;
+    if (!m) return;
+    if (Date.now() > m.hasta) {
+        state.marca = null;
+        const viejo = $(m.sel);
+        if (viejo) {   // se va suave, no de golpe
+            viejo.classList.add('marca-saliendo');
+            setTimeout(() => viejo.classList.remove('marca-uso', 'marca-saliendo'), 400);
+        }
+        return;
+    }
+    const el = $(m.sel);
+    if (!el) { setTimeout(aplicarMarca, 200); return; }
+    if (!el.classList.contains('marca-uso')) {
+        // Entra apagada y se enciende en el siguiente cuadro, para que aparezca suave.
+        el.classList.add('marca-uso', 'marca-saliendo');
+        requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('marca-saliendo')));
+        try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch { el.scrollIntoView(); }
+    }
+    setTimeout(aplicarMarca, Math.max(200, m.hasta - Date.now()));
 }
 
 /** Empresa suspendida: su gente ve y consulta, pero no registra ni modifica (lo aplica el servidor). */
@@ -1145,10 +1210,24 @@ function avisoTablas(regs, linea) {
     const lotes = [...new Set(regs.map(r => r.LoteID))].map(loteById).filter(Boolean);
     const sinEdad = lotes.filter(l => edadDias(l, l.FechaInicio) === null);
     const porGen = new Map();
+    // Indicadores que puede publicar la guía, con el nombre que ve el usuario.
+    const INDICADORES = [['ConsumoTabla', 'consumo'], ['MortalidadIdeal', 'mortalidad ideal'], ['PosturaTabla', 'postura']];
+    const noPublica = new Map();
     lotes.filter(l => l.LineaGenetica).forEach((l) => {
         const faltan = [];
+        const prod = state.db.produccion?.[`${l.LineaGenetica}|${tipo}`];
         if (!state.db.estandares.some(x => x.LineaGenetica === l.LineaGenetica && x.Tipo === tipo)) faltan.push('peso');
-        if (linea === 'Postura' && !state.db.produccion?.[`${l.LineaGenetica}|${tipo}`]) faltan.push('producción');
+        if (linea === 'Postura' && !prod) faltan.push('producción');
+        // La guía está cargada pero no publica todo: se dice cuál dato no publica, para que un
+        // "ideal" vacío no se lea como una falla de la app.
+        if (prod) {
+            const sin = INDICADORES.filter(([k]) => !prod.indicadores?.[k]).map(([, n]) => n);
+            if (sin.length) {
+                const v = noPublica.get(l.LineaGenetica) || { sin, lotes: [] };
+                v.lotes.push(l.NumeroLote);
+                noPublica.set(l.LineaGenetica, v);
+            }
+        }
         if (!faltan.length) return;
         const g = porGen.get(l.LineaGenetica) || { faltan, lotes: [] };
         g.lotes.push(l.NumeroLote);
@@ -1157,6 +1236,9 @@ function avisoTablas(regs, linea) {
     let html = '';
     if (porGen.size) {
         html += alertBox('info', 'info', `<strong>Sin tabla cargada de la línea genética:</strong> ${[...porGen].map(([gen, g]) => `${esc(gen)} (${esc(g.faltan.join(' y '))}; lote${g.lotes.length > 1 ? 's' : ''} ${esc(g.lotes.join(', '))})`).join(' · ')}. Por eso no se dibuja su estándar ni su ideal. La administración de CHIIK la carga con la guía oficial de la casa genética.`);
+    }
+    if (noPublica.size) {
+        html += alertBox('info', 'info', `<strong>Datos que la guía oficial no publica:</strong> ${[...noPublica].map(([gen, v]) => `${esc(gen)} no publica ${esc(v.sin.join(' ni '))} por semana`).join(' · ')}. Esas columnas y esas líneas del gráfico quedan vacías: no se completan con valores inventados.`);
     }
     if (sinEdad.length) html += alertBox('warn', 'alert-triangle', `Sin edad de las aves al iniciar: lote ${esc(sinEdad.map(l => l.NumeroLote).join(', '))}. Sin ella no se compara con la tabla; complétela en "Editar lote".`);
     return html;
@@ -1364,14 +1446,18 @@ function viewDashboard() {
             + kpi('Peso de huevo', fmtPeso(gAvg(tot, 'PesoHuevo')), 'Promedio de los pesajes', 'scale');
     } else {
         k += kpi('Mortalidad del rango', fmtNum(gSum(tot, 'MortalidadNominal')), ind.mortRango !== null ? `${fmtNum(round(ind.mortRango, 2))} % de las aves al inicio del rango` : '', 'activity')
-            + kpi('Mortalidad acumulada', ind.mortAcum !== null ? `${fmtNum(round(ind.mortAcum, 2))} %` : '—', ind.mortAcum !== null ? `${nf.format(ind.muertasAcum)} de ${nf.format(ind.iniciales)} aves iniciales (lotes abiertos)` : 'Los lotes abiertos no tienen aves iniciales', 'activity')
-            + kpi('Consumo', `${fmtNum(gSum(tot, 'ConsumoQuintalesTotal'))} qq`, `${fmtNum(round(gAvg(tot, 'ConsumoGramosAveDia'), 1))} g/ave/día (ponderado por aves)`, 'wheat')
+            + kpi('Mortalidad acumulada', ind.mortAcum !== null ? `${fmtNum(round(ind.mortAcum, 2))} %` : '—', ind.mortAcum !== null ? `${nf.format(ind.muertasAcum)} de ${nf.format(ind.iniciales)} aves iniciales (lotes abiertos)${refTabla(tot, 'MortalidadIdeal', 'ideal', ' %', 2)}` : 'Los lotes abiertos no tienen aves iniciales', 'activity')
+            + kpi('Consumo', `${fmtNum(gSum(tot, 'ConsumoQuintalesTotal'))} qq`, `${fmtNum(round(gAvg(tot, 'ConsumoGramosAveDia'), 1))} g/ave/día (ponderado por aves)${refTabla(tot, 'ConsumoTabla', 'tabla', ' g')}`, 'wheat')
             + kpi('Peso corporal', fmtPeso(ind.peso), ind.peso !== null ? `Tabla ${fmtPeso(ind.pesoTabla)} · último pesaje de cada lote abierto` : 'Sin pesajes de lotes abiertos', 'scale')
             + (linea === 'Postura'
-                ? kpi('Alimento por docena', fmtPeso(gAvg(tot, 'AlimentoPorDocena')), 'Alimento ÷ docenas de huevo', 'wheat')
-                    + kpi('Conversión', fmtNum(round(gAvg(tot, 'ConversionAlimenticia'), 3)), gAvg(tot, 'ConversionAlimenticia') !== null ? 'kg de alimento ÷ kg de huevo' : 'Anote el peso promedio del huevo para calcularla', 'wheat')
+                ? kpi('Conversión', fmtNum(round(gAvg(tot, 'AlimentoPorCaja'), 2)), `kg de alimento por caja de ${nf.format(huevosPorCaja())} huevos limpios`, 'wheat')
                 : kpi('Conversión', fmtNum(round(gAvg(tot, 'ConversionAlimenticia'), 3)), 'kg de alimento ÷ kg ganados', 'wheat'));
-        if (linea === 'Postura') k += kpi('Postura', `${fmtNum(round(gAvg(tot, 'PosturaPorcentaje'), 2))} %`, `Huevos ÷ aves del día · tabla ${fmtNum(round(gAvg(tot, 'PosturaTabla'), 2))}`, 'egg');
+        if (linea === 'Postura') {
+            k += kpi('Postura', `${fmtNum(round(gAvg(tot, 'PosturaPorcentaje'), 2))} %`, `Huevo limpio ÷ aves del día · tabla ${fmtNum(round(gAvg(tot, 'PosturaTabla'), 2))}`, 'egg');
+            const sucioPct = gAvg(tot, 'HuevoSucioPorcentaje');
+            k += kpi('Huevo sucio', sucioPct !== null ? `${fmtNum(round(sucioPct, 2))} %` : '—',
+                sucioPct !== null ? `${fmtNum(gSum(tot, 'HuevoSucio'))} de ${fmtNum(gSum(tot, 'PosturaNominal'))} huevos recogidos` : 'No se ha anotado huevo sucio', 'egg');
+        }
     }
     html += `<div class="kpis">${k}</div>`;
 
@@ -1459,6 +1545,11 @@ function panorama(linea, regs, campos, tot, rango) {
     if (linea === 'Postura') {
         const k = ['HuevoPiwi', 'HuevoMediano', 'HuevoGrande', 'HuevoExtragrande'];
         d = { title: 'Clasificación de huevo', labels: ['Piwi', 'Mediano', 'Grande', 'Extragrande'], values: k.map(x => gSum(tot, x) || 0), colors: [PALETTE.o1, PALETTE.o2, PALETTE.o3, PALETTE.o4], centerLabel: 'huevos' };
+        // Reparto que publica la guía de la línea genética para esas edades: se pone junto a cada
+        // calibre para poder comparar de un vistazo. Si la guía no lo publica, no se escribe nada.
+        const guia = k.map(x => gSum(tot, `${x}Tabla`) || 0);
+        const sumaGuia = guia.reduce((a, b) => a + b, 0);
+        if (sumaGuia > 0) d.labels = d.labels.map((l, i) => `${l} (guía ${fmtNum(round(guia[i] / sumaGuia * 100, 1))} %)`);
     } else if (linea === 'Incubadora') {
         const inc = gSum(tot, 'HuevoIncubable') || 0, nac = gSum(tot, 'Nacimiento') || 0;
         d = { title: 'Huevo incubable: nacidos y no nacidos', labels: ['Nacimiento', 'No nacidos'], values: [nac, Math.max(0, inc - nac)], colors: [PALETTE.primary, PALETTE.tabla], centerLabel: 'huevos incubables' };
@@ -1510,7 +1601,7 @@ function viewRegistros() {
 
     const linea = state.linea;
     const aviso = sinEstructura(linea);
-    const nuevo = aviso || `<div class="row row-center"><button type="button" class="btn btn-primary" data-action="new-registro">${ico('plus')}Nuevo registro de ${linea.toLowerCase()}</button>${botonImportar('registro')}${botonFormatoSemanal(linea)}</div>`;
+    const nuevo = aviso || `<div class="row row-center"><button type="button" class="btn btn-primary" data-action="new-registro">${ico('plus')}Nuevo registro de ${linea.toLowerCase()}</button><button type="button" class="btn" data-action="new-registro-varias">${ico('table')}Varias galeras a la vez</button>${botonImportar('registro')}${botonFormatoSemanal(linea)}</div>`;
     const r = need('getRegistros', registrosPayload({ incluirEliminados: isAdmin() && state.f.eliminados ? true : undefined }));
     if (!r) return head + nuevo + loadingBlock(1);
     if (!r.ok) return head + nuevo + errorBlock(r);
@@ -1518,11 +1609,24 @@ function viewRegistros() {
     state.registros = new Map(r.data.registros.map(x => [x.RegistroID, x]));
     const columns = [{ k: 'Fecha', l: 'Fecha', t: 'date', sticky: true }]
         .concat(colsGranja(), COLS_UBICACION, [{ k: 'LineaGenetica', l: 'Línea genética' }])
-        .concat(camposDe(linea).map(c => (c.k !== 'PesoCorporalTabla' ? colCampo(c) : {
+        .concat(camposDe(linea).map((c) => {
             // Peso tabla: de la línea genética; "manual" si es un valor escrito antes de esta versión.
-            ...colCampo(c), csv: x => enUnidad(x.PesoCorporalTabla),
-            html: x => `${fmtNum(round(enUnidad(x.PesoCorporalTabla), decimalesPeso()))}${x.PesoCorporalTablaOrigen === 'Manual' ? ' <span class="badge badge-muted" title="Escrito a mano antes de usar la tabla de la línea genética">manual</span>' : ''}`,
-        })))
+            if (c.k === 'PesoCorporalTabla') {
+                return {
+                    ...colCampo(c), csv: x => enUnidad(x.PesoCorporalTabla),
+                    html: x => `${fmtNum(round(enUnidad(x.PesoCorporalTabla), decimalesPeso()))}${x.PesoCorporalTablaOrigen === 'Manual' ? ' <span class="badge badge-muted" title="Escrito a mano antes de usar la tabla de la línea genética">manual</span>' : ''}`,
+                };
+            }
+            // Los demás valores de tabla también dicen cuándo son un valor escrito a mano antes de la 4.3.0.
+            if (['ConsumoTabla', 'PosturaTabla', 'MortalidadIdeal'].includes(c.k)) {
+                const col = colCampo(c);
+                return {
+                    ...col,
+                    html: x => `${fmtNum(cellValue(col, x))}${x[`${c.k}Origen`] === 'Manual' ? ' <span class="badge badge-muted" title="Escrito a mano antes de que el dato saliera de la guía oficial">manual</span>' : ''}`,
+                };
+            }
+            return colCampo(c);
+        }))
         .concat(isAdmin() && state.f.eliminados ? [{ k: 'Estado', l: 'Estado', html: x => badgeEstado(x.Estado === 'Activo' ? 'Activo' : 'Eliminado') }] : [])
         .concat([{ k: 'CreadoPor', l: 'Registrado por' }, { k: 'ActualizadoEn', l: 'Última edición', t: 'datetime' }]);
 
@@ -2355,6 +2459,14 @@ function viewResumen() {
     const tot = indicadores(sumaSemanas(filas.flatMap(ult)));
     const aves = filas.reduce((t, x) => t + (Number(x.ultimo.aves) || 0), 0);
     const lotes = filas.reduce((t, x) => t + (Number(x.ultimo.lotes) || 0), 0);
+    // 4.3.0 · punto 8: cuánto está usando de la app cada granja de esta línea (lo calcula el servidor al consolidar).
+    const conAprov = filas.filter(x => x.aprovechamiento && x.aprovechamiento.partes && x.aprovechamiento.partes.length);
+    // Se puede entrar a una granja para ver qué le falta; si no, se ve el promedio de las que se están viendo.
+    const granjaAprov = conAprov.find(x => x.GranjaID === state.resGranja) || null;
+    const aps = (granjaAprov ? [granjaAprov] : conAprov).map(x => x.aprovechamiento);
+    const promedio = vs => (vs.length ? vs.reduce((t, v) => t + (Number(v) || 0), 0) / vs.length : null);
+    const aprov = promedio(aps.map(a => a.total));
+
     const principal = linea === 'Postura' ? ['Postura (%)', tot.postura, 'postura'] : linea === 'Incubadora' ? ['Nacimiento (%)', tot.nacimiento, 'nacimiento'] : ['Peso vs. tabla (%)', tot.pesoVsTabla, 'pesoVsTabla'];
     html += `<div class="kpis">
         ${kpi('Granjas', nf.format(filas.length), `${nf.format(lotes)} ${lotes === 1 ? 'lote abierto' : 'lotes abiertos'}`, 'warehouse')}
@@ -2363,7 +2475,23 @@ function viewResumen() {
         ${linea === 'Incubadora' ? '' : kpi('Consumo', `${fmt2(tot.consumo)} g`, 'por ave por día', 'wheat')}
         ${kpi(principal[0], `${fmt2(principal[1])}${principal[2] === 'pesoVsTabla' ? ' %' : ' %'}`, `últimas ${ULTIMAS} semanas`, 'chart-line')}
         ${linea === 'Engorde' || linea === 'Reproductora' ? kpi('Conversión', fmt2(tot.conversion), 'kg alimento / kg ganado', 'scale') : ''}
+        ${conAprov.length ? kpi('Aprovechamiento', `${fmt2(promedio(conAprov.map(x => x.aprovechamiento.total)))} %`, conAprov.length === 1 ? 'de la app, último mes' : `de la app · promedio de ${nf.format(conAprov.length)} granjas`, 'trending-up') : ''}
     </div>`;
+
+    // Desglose del aprovechamiento: lo más bajo primero, que es donde se está dejando de usar lo que ya paga.
+    if (aps.length) {
+        const partes = [...new Set(aps.flatMap(a => a.partes.map(p => p.k)))].map((k) => {
+            const ps = aps.map(a => a.partes.find(p => p.k === k)).filter(Boolean);
+            return { nombre: ps[0].nombre, peso: ps[0].peso, pct: promedio(ps.map(p => p.pct)), detalle: aps.length === 1 ? ps[0].detalle : '' };
+        }).sort((a, b) => a.pct - b.pct);
+        html += `<div class="card"><div class="card-head"><h3>${ico('trending-up')}Aprovechamiento de la app${granjaAprov ? ` · ${esc(granjaAprov.NombreGranja)}` : ''}</h3>
+            <p class="muted">${fmt2(aprov)} %${aps[0].desde ? ` · del ${esc(fmtDate(aps[0].desde))} al ${esc(fmtDate(aps[0].hasta))}` : ''}</p></div>
+            ${granjaAprov ? `<p><button type="button" class="btn btn-link" data-action="res-granja" data-id="">${ico('arrow-left')}Ver el promedio de todas las granjas</button></p>` : '<p class="muted">Toque el porcentaje de una granja en la tabla para ver qué le falta a esa granja.</p>'}
+            <p class="muted">La constancia de los registros vale la mitad; la otra mitad se reparte entre los usos que incluye el plan de cada granja. Lo que el plan no incluye no cuenta.</p>
+            <ul class="aprov">${partes.map(p => `<li><div class="aprov-fila"><span>${esc(p.nombre)}${p.detalle ? ` <span class="muted">· ${esc(p.detalle)}</span>` : ''}</span><strong>${fmt2(p.pct)} %</strong></div>
+                <div class="progreso"><span style="width:${Math.max(0, Math.min(100, Number(p.pct) || 0))}%"></span></div>
+                <p class="aprov-peso muted">Vale ${fmt2(p.peso)} % de la nota</p></li>`).join('')}</ul></div>`;
+    }
 
     // Tendencia semanal (últimas 12 semanas de las granjas filtradas).
     const claves = [...new Set(filas.flatMap(x => x.semanas.map(w => w.s)))].sort().slice(-12);
@@ -2381,7 +2509,7 @@ function viewResumen() {
     const conEmpresa = admin && empresas.length > 1 && !filtroE;
     const rows = filas.map((x) => {
         const i = indicadores(sumaSemanas(ult(x)));
-        return { ...x, _aves: Number(x.ultimo.aves) || 0, _lotes: Number(x.ultimo.lotes) || 0, _mort: i.mort, _consumo: i.consumo, _principal: i[principal[2]], _conv: i.conversion };
+        return { ...x, _aves: Number(x.ultimo.aves) || 0, _lotes: Number(x.ultimo.lotes) || 0, _mort: i.mort, _consumo: i.consumo, _principal: i[principal[2]], _conv: i.conversion, _aprov: x.aprovechamiento && typeof x.aprovechamiento.total === 'number' ? x.aprovechamiento.total : null };
     });
     const n2 = v => (v === null ? null : Math.round(v * 100) / 100);
     html += table(`res-${linea}`, {
@@ -2394,7 +2522,7 @@ function viewResumen() {
                 { k: '_mort', l: 'Mortalidad (%)', t: 'num', get: x => n2(x._mort) },
                 { k: '_consumo', l: 'Consumo (g/ave/día)', t: 'num', get: x => n2(x._consumo) },
             ], [{ k: '_principal', l: principal[0], t: 'num', get: x => n2(x._principal) }],
-            linea === 'Engorde' || linea === 'Reproductora' ? [{ k: '_conv', l: 'Conversión', t: 'num', get: x => n2(x._conv) }] : [], [
+            linea === 'Engorde' || linea === 'Reproductora' ? [{ k: '_conv', l: 'Conversión', t: 'num', get: x => n2(x._conv) }] : [], conAprov.length ? [{ k: '_aprov', l: 'Aprovechamiento (%)', t: 'num', get: x => n2(x._aprov), html: x => (x._aprov === null ? '—' : `<button type="button" class="btn btn-link" data-action="res-granja" data-id="${esc(x.GranjaID)}">${fmt2(x._aprov)} %</button>`) }] : [], [
                 { k: '_fecha', l: 'Último dato', t: 'date', get: x => x.ultimo.fecha || '' },
                 { k: 'ConsolidadoEn', l: 'Actualizado', t: 'datetime' },
             ]),
@@ -3409,6 +3537,203 @@ async function openRegistroModal(reg = null) {
     if (reg) syncEdadRegistro(form, loteById(reg.LoteID), reg.Fecha);
     else if (form) syncEdadRegistro(form, loteDeUbicacion(form.NaveID.value, form.Fecha.value), form.Fecha.value);
     await promesa;
+}
+
+// ---------- Registrar varias galeras a la vez (cuadrícula) ----------
+// Pedido del cliente: "un solo ingreso o varios a la vez, que la app pregunte". El usuario marca las
+// galeras de su granja y un rango de días, y la app arma una cuadrícula (una fila por galera y día)
+// como la hoja que llena a mano. Al guardar pasa por la MISMA ruta que la carga desde Excel
+// (`importarDatos`): mismas reglas, misma revisión de repetidos y misma bitácora, sin duplicar nada.
+// Un lote que se lleva "por lote" ese día entra con una sola fila por lote, no una por galera.
+const VG_MAX_FILAS = 300;        // lo que acepta el servidor en una tanda
+const VG_MAX_DIAS = 31;
+
+/** Columnas de la cuadrícula: las mismas que la plantilla de Excel (sin los campos de peso). */
+function camposVariasGaleras(linea) {
+    return camposEntrada(linea).filter(c => !c.peso);
+}
+
+/** Filas de la cuadrícula: por cada día del rango, las galeras marcadas (o su lote, si va por lote). */
+function filasVariasGaleras(linea, naveIds, desde, hasta) {
+    const out = [];
+    const DIA = 86400000;
+    const [y, m, d] = desde.split('-').map(Number);
+    for (let t = Date.UTC(y, m - 1, d); ; t += DIA) {
+        const fecha = new Date(t).toISOString().slice(0, 10);
+        if (fecha > hasta) break;
+        const porLote = new Map();
+        naveIds.forEach((naveId) => {
+            const l = loteEn(naveId, fecha);
+            if (l && modoEn(l, fecha) === 'Lote') { porLote.set(l.LoteID, l); return; }
+            const n = naveById(naveId);
+            out.push({ fecha, naveId, loteId: '', etiqueta: nombreNaveCorto(naveId), lote: l ? l.NumeroLote : '', sinLote: !l, orden: n?.Nombre || '' });
+        });
+        porLote.forEach((l) => {
+            out.push({ fecha, naveId: '', loteId: l.LoteID, etiqueta: `Lote ${l.NumeroLote} (todas sus galeras)`, lote: l.NumeroLote, sinLote: false, orden: `zz${l.NumeroLote}` });
+        });
+    }
+    return out;
+}
+
+/** "Sector / nave" corto para la primera columna de la cuadrícula. */
+function nombreNaveCorto(naveId) {
+    const n = naveById(naveId);
+    if (!n) return '—';
+    const s = sectorById(n.SectorID);
+    return `${s ? `${s.Nombre} / ` : ''}${n.Nombre}`;
+}
+
+async function openVariasGalerasModal() {
+    const linea = state.linea;
+    const granjas = (varias() ? state.db.granjas.filter(g => g.Estado === 'Activo') : state.db.granjas.filter(g => g.GranjaID === state.granjaId))
+        .filter(g => perfilDe(g.GranjaID, linea)?.Estado === 'Activo');
+    if (!granjas.length) return toast(`No hay granjas con línea de ${linea.toLowerCase()} donde registrar.`, 'error');
+    const pre = varias() && state.f.granjas.length === 1 && granjas.some(g => g.GranjaID === state.f.granjas[0]) ? state.f.granjas[0] : (state.granjaId || granjas[0].GranjaID);
+    const campos = camposVariasGaleras(linea);
+    let filas = null, revision = null;
+    const granjaSel = granjas.length > 1
+        ? `<label class="field"><span>Granja</span><select name="GranjaID">${granjas.map(g => `<option value="${esc(g.GranjaID)}"${g.GranjaID === pre ? ' selected' : ''}>${esc(g.NombreGranja)}</option>`).join('')}</select></label>`
+        : `<input type="hidden" name="GranjaID" value="${esc(granjas[0].GranjaID)}">`;
+    const hoy = today();
+    const min = fechaMinima();
+    const body = `<div class="import-steps">
+        <section class="form-section"><h3>${ico('list-checks')}1. Elija las galeras y los días</h3>
+            <div class="form-grid">${granjaSel}
+                <label class="field"><span>Desde</span><input type="date" name="desde" value="${esc(hoy)}" max="${esc(hoy)}"${min ? ` min="${esc(min)}"` : ''}></label>
+                <label class="field"><span>Hasta</span><input type="date" name="hasta" value="${esc(hoy)}" max="${esc(hoy)}"${min ? ` min="${esc(min)}"` : ''}></label></div>
+            <p class="muted center small">${isAdmin() ? 'Puede llenar cualquier día pasado.' : `Hoy o hasta ${state.db.diasRetroactivos} días atrás; para fechas anteriores use la carga desde Excel.`}</p>
+            <div data-vg-naves></div>
+            <div class="row row-center"><button type="button" class="btn" data-vg-armar>${ico('table')}Armar la cuadrícula</button></div>
+            <p class="muted center small">Al armarla otra vez se borra lo que haya escrito.</p></section>
+        <section class="form-section" data-vg-grid hidden></section>
+        <section class="form-section" data-vg-revision hidden></section></div>`;
+
+    const promesa = openModal({
+        title: `Registrar varias galeras de ${linea.toLowerCase()}`, wide: true, body, submitLabel: 'Revisar',
+        onSubmit: async (fd, form) => {
+            const btn = form.querySelector('[type="submit"]');
+            if (revision) {
+                const listas = revision.filter(r => r.estado === 'listo');
+                const res = await importarPorTandas('registro', listas.map(r => r.payload), '', true, (h, t) => { btn.textContent = `Guardando ${h} de ${t}…`; }, 'app');
+                state.cache.clear();
+                await withBusy(() => loadSnapshot());
+                render();
+                toast(`Se guardaron ${nf.format(res.guardados)} registros${res.duplicados ? `; ${nf.format(res.duplicados)} ya existían y se saltaron` : ''}${res.errores ? `; ${res.errores} con error` : ''}.`,
+                    res.errores ? 'info' : 'success', 9000);
+                return true;
+            }
+            if (!filas) throw new Error('Arme la cuadrícula antes de revisar.');
+            const conDatos = leerCuadricula(form, campos, filas, linea);
+            if (!conDatos.length) throw new Error('Escriba al menos un dato en la cuadrícula.');
+            const res = await importarPorTandas('registro', conDatos.map(r => r.payload), '', false, (h, t) => { btn.textContent = `Revisando ${h} de ${t}…`; }, 'app');
+            revision = conDatos.map((r, i) => ({ ...r, ...res.resultados[i] }));
+            const n = e => revision.filter(r => r.estado === e).length;
+            const box = form.querySelector('[data-vg-revision]');
+            box.hidden = false;
+            box.innerHTML = `<h3>${ico('list-checks')}3. Revise antes de guardar</h3>
+                ${chipsRevision([['listo', `${nf.format(n('listo'))} listos`, 'badge-ok', n('listo')], ['duplicado', `${nf.format(n('duplicado'))} ya estaban (se saltan)`, 'badge-warn', n('duplicado')], ['error', `${nf.format(n('error'))} con error`, 'badge-danger', n('error')]])}
+                <p class="muted center small">Toque un contador para ver solo esas filas. Lo que tenga error se puede corregir arriba y volver a revisar.</p>
+                <div class="table-wrap import-tabla"><table><thead><tr><th>Dato</th><th>Estado</th><th>Motivo</th></tr></thead><tbody>
+                ${revision.map(r => `<tr data-estado="${r.estado}"><td>${esc(r.etiqueta)} · ${esc(fmtDate(r.fecha))}</td><td>${r.estado === 'listo' ? '<span class="badge badge-ok">Listo</span>' : r.estado === 'duplicado' ? '<span class="badge badge-warn">Ya estaba</span>' : '<span class="badge badge-danger">Error</span>'}</td><td>${esc(r.mensaje || '')}</td></tr>`).join('')}
+                </tbody></table></div>`;
+            activarFiltroRevision(box);
+            btn.textContent = n('listo') ? `Guardar ${nf.format(n('listo'))} ${n('listo') === 1 ? 'registro' : 'registros'}` : 'Revisar';
+            if (!n('listo')) revision = null;
+            box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return MANTENER_ABIERTO;
+        },
+    });
+
+    const form = $('#modal form');
+    const grid = form.querySelector('[data-vg-grid]');
+    const reiniciar = () => {
+        revision = null;
+        const box = form.querySelector('[data-vg-revision]');
+        box.hidden = true; box.innerHTML = '';
+        form.querySelector('[type="submit"]').textContent = 'Revisar';
+    };
+    const pintarNaves = () => {
+        const naves = navesActivas(form.GranjaID.value, linea);
+        form.querySelector('[data-vg-naves]').innerHTML = naves.length
+            ? `<p class="field-label">Galeras (marque las que va a registrar)</p>
+               <label class="check"><input type="checkbox" data-vg-todas> Todas</label>
+               <div class="form-grid">${naves.map(({ s, n }) => `<label class="check"><input type="checkbox" data-vg-nave="${esc(n.NaveID)}"> ${esc(s.Nombre)} / ${esc(n.Nombre)}</label>`).join('')}</div>`
+            : alertBox('warn', 'alert-triangle', `Esta granja no tiene naves activas de ${linea.toLowerCase()}.`);
+    };
+    const armar = () => {
+        reiniciar();
+        filas = null;
+        grid.hidden = true; grid.innerHTML = '';
+        const err = form.querySelector('.form-error');
+        const marcadas = [...form.querySelectorAll('[data-vg-nave]:checked')].map(c => c.dataset.vgNave);
+        const desde = form.desde.value, hasta = form.hasta.value;
+        const fallo = (msg) => { err.textContent = msg; err.hidden = false; };
+        if (!marcadas.length) return fallo('Marque al menos una galera.');
+        if (!desde || !hasta || desde > hasta) return fallo('Revise el rango de fechas: "desde" no puede ser después de "hasta".');
+        const dias = Math.round((Date.parse(hasta) - Date.parse(desde)) / 86400000) + 1;
+        if (dias > VG_MAX_DIAS) return fallo(`Se pueden llenar hasta ${VG_MAX_DIAS} días de una vez; eligió ${dias}.`);
+        if (min && desde < min) return fallo(`Solo se pueden ingresar datos de hasta ${state.db.diasRetroactivos} días atrás. Para fechas anteriores, use la carga desde Excel o pídalo a la administración.`);
+        const armadas = filasVariasGaleras(linea, marcadas, desde, hasta);
+        if (armadas.length > VG_MAX_FILAS) return fallo(`Son ${armadas.length} filas (galeras × días) y se pueden llenar hasta ${VG_MAX_FILAS} de una vez. Marque menos galeras o menos días.`);
+        err.hidden = true;
+        filas = armadas;
+        const sinLote = filas.filter(r => r.sinLote);
+        grid.hidden = false;
+        grid.innerHTML = `<h3>${ico('table')}2. Escriba los datos</h3>
+            <p class="muted center">${filas.length} ${filas.length === 1 ? 'fila' : 'filas'} · ${dias} ${dias === 1 ? 'día' : 'días'} · deje vacía la fila de un día que no registró.</p>
+            ${sinLote.length ? alertBox('warn', 'alert-triangle', `${sinLote.length} ${sinLote.length === 1 ? 'fila no tiene' : 'filas no tienen'} un lote activo ese día: esas darán error al revisar. Revise las fechas de sus lotes.`) : ''}
+            <div class="table-wrap import-tabla"><table><thead><tr><th class="sticky-col">Galera</th><th>Fecha</th>${campos.map(c => `<th>${esc(etiquetaCampo(c))}<br><button type="button" class="btn btn-sm" data-vg-copiar="${esc(c.k)}" title="Copiar el valor de la primera fila a todas">${ico('copy')}Copiar abajo</button></th>`).join('')}</tr></thead>
+            <tbody>${filas.map((r, i) => `<tr data-vg-fila="${i}"><td class="sticky-col">${esc(r.etiqueta)}${r.lote ? `<br><span class="muted small">lote ${esc(r.lote)}</span>` : ''}</td><td>${esc(fmtDate(r.fecha))}</td>${campos.map(c => `<td>${celdaVariasGaleras(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+    };
+    form.addEventListener('change', (e) => {
+        if (e.target.matches('[data-vg-todas]')) {
+            form.querySelectorAll('[data-vg-nave]').forEach((c) => { c.checked = e.target.checked; });
+        }
+        if (e.target.matches('[name="GranjaID"]')) { pintarNaves(); grid.hidden = true; grid.innerHTML = ''; filas = null; reiniciar(); }
+        if (e.target.matches('[data-vg-campo]')) reiniciar();
+    });
+    form.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-vg-copiar]');
+        if (!b) return;
+        const k = b.dataset.vgCopiar;
+        const celdas = [...form.querySelectorAll(`[data-vg-campo="${k}"]`)];
+        const v = celdas[0]?.value ?? '';
+        celdas.forEach((x) => { x.value = v; });
+        reiniciar();
+    });
+    form.querySelector('[data-vg-armar]').addEventListener('click', armar);
+    pintarNaves();
+    await promesa;
+}
+
+/** Una celda de la cuadrícula: el mismo tipo de dato que el formulario, sin etiqueta. */
+function celdaVariasGaleras(c) {
+    const min = esc(c.min ?? ''), max = esc(c.max ?? '');
+    const comun = `data-vg-campo="${esc(c.k)}" aria-label="${esc(c.l)}"`;
+    if (c.t === 'entero' || c.t === 'numero') {
+        return `<input type="number" ${comun} inputmode="${c.t === 'entero' ? 'numeric' : 'decimal'}" step="${c.t === 'entero' ? '1' : 'any'}"${min !== '' ? ` min="${min}"` : ''}${max !== '' ? ` max="${max}"` : ''}>`;
+    }
+    if (c.t === 'fecha') return `<input type="date" ${comun}>`;
+    return `<input type="text" ${comun} maxlength="${esc(c.t === 'textoLargo' ? 1000 : (c.max || 150))}"${c.lista ? ` list="dl-${esc(c.lista)}"` : ''} autocomplete="off">`;
+}
+
+/** Lee la cuadrícula y arma un payload por fila con algún dato escrito. */
+function leerCuadricula(form, campos, filas, linea) {
+    const out = [];
+    filas.forEach((r, i) => {
+        const tr = form.querySelector(`[data-vg-fila="${i}"]`);
+        if (!tr) return;
+        const valores = {};
+        let algo = false;
+        campos.forEach((c) => {
+            const v = tr.querySelector(`[data-vg-campo="${c.k}"]`)?.value?.trim() ?? '';
+            if (v !== '') algo = true;
+            valores[c.k] = v;
+        });
+        if (!algo) return;
+        out.push({ ...r, payload: { Linea: linea, NaveID: r.naveId, ...(r.loteId ? { LoteID: r.loteId } : {}), Fecha: r.fecha, ...valores } });
+    });
+    return out;
 }
 
 function unidadSelect(name, actual) {
@@ -4426,13 +4751,13 @@ function activarFiltroRevision(box) {
         if (pista) pista.hidden = activo;
     });
 }
-async function importarPorTandas(tipo, payloads, archivo, confirmar, avance) {
+async function importarPorTandas(tipo, payloads, archivo, confirmar, avance, origen = 'excel') {
     const out = { resultados: [], listos: 0, guardados: 0, duplicados: 0, errores: 0 };
     for (let i = 0; i < payloads.length; i += TANDA_IMPORTAR) {
         const parte = payloads.slice(i, i + TANDA_IMPORTAR);
         let res;
         try {
-            res = await withBusy(() => api('importarDatos', { tipo, filas: parte, archivo, confirmar }));
+            res = await withBusy(() => api('importarDatos', { tipo, filas: parte, archivo, confirmar, origen }));
         } catch (e) {
             // Cada tanda se guarda completa o no se guarda: lo anterior ya quedó y volver a subir el archivo es seguro.
             if (confirmar && i > 0 && ['NETWORK', 'BAD_RESPONSE'].includes(e.code)) {
@@ -5113,6 +5438,7 @@ const ACTIONS = {
 
     // Registros
     'new-registro': () => openRegistroModal(),
+    'new-registro-varias': () => openVariasGalerasModal(),
     'edit-registro': el => openRegistroModal(state.registros.get(el.dataset.id)),
     'delete-registro': el => deleteRegistroFlow(state.registros.get(el.dataset.id)),
     'restore-registro': el => restoreRegistroFlow(state.registros.get(el.dataset.id)),
@@ -5124,6 +5450,21 @@ const ACTIONS = {
     'ir-miplan': () => { closeModal(); go('miplan'); },
     'res-actualizar': el => actualizarResumenes(el.dataset.todas === '1'),
     'res-linea': (el) => { state.resLinea = el.dataset.linea; render(); },
+    'res-granja': (el) => { state.resGranja = el.dataset.id || ''; render(); },
+    'consejo-cerrar': () => { state.consejo = null; render(); },
+    'consejo-visto': () => {
+        const c = state.consejo;
+        if (c) guardarPref(`granjas.consejo.${(state.me || {}).ID || ''}.${c.clave}`, today());
+        state.consejo = consejosPersonales()[0] || null;
+        render();
+    },
+    'consejo-donde': () => {
+        const c = state.consejo;
+        const d = c && USO_DONDE[c.k];
+        if (!d) return;
+        go(d.vista, d.vista === 'granja' ? c.granjaId : null);
+        marcarDonde(d.sel);
+    },
     'detalle-cobro': el => detalleCobroModal(cobroById(el.dataset.id)),
     'registrar-pago': el => registrarPagoModal(cobroById(el.dataset.id)),
     'prorroga': el => prorrogaModal(cobroById(el.dataset.id)),
@@ -5570,7 +5911,67 @@ const CONSEJOS = [
     'Revise los resultados de serología para confirmar que las vacunas protegieron.',
     'Calcule el costo de alimento por docena o por kg de huevo: ayuda a decidir sus compras.',
 ];
-const carga = { pct: 0, timer: null, consejos: null, usados: [] };
+/**
+ * Consejos de uso de la app (4.3.0, punto 7 del feedback): qué puede aprovechar el usuario y no todos
+ * usan. Se alternan con las buenas prácticas de arriba, una de cada clase. Más adelante, a estos se
+ * sumarán los que salgan de lo que cada cuenta no está usando.
+ */
+const CONSEJOS_APP = [
+    'Anote el huevo sucio del día: la app lo resta sola y le muestra el porcentaje, para ver si está subiendo.',
+    'Registre el pesaje de una muestra cada semana: la app lo compara con la guía de su línea genética y le dice si va bajo, dentro o sobre.',
+    'Complete la edad de las aves al iniciar el lote: sin ese dato no se puede comparar nada con la tabla de la guía.',
+    'Anote la temperatura y la humedad de las horas de más calor: la app calcula el índice de estrés calórico y le avisa del nivel.',
+    'Suba sus resultados de serología: la app los grafica por enfermedad y le calcula cuándo vacunar.',
+    'Anote sus compras de concentrado con su costo: así la app le dice cuánto le cuesta el quintal y cuánto va gastando.',
+    'Use "Comparar lotes" para ver, lado a lado, cuál de sus naves va mejor en el mismo rango de fechas.',
+    'Filtre por sector, nave o lote antes de ver el dashboard: los mismos datos le cuentan otra historia.',
+    'Si lleva sus datos en una hoja de cálculo, puede subirlos de una vez con la plantilla; la app le avisa fila por fila si algo no cuadra.',
+    'Con "Mi formato semanal" puede ingresar toda una semana de una sola vez, como la apunta en la galera.',
+    'Descargue en Excel cualquier tabla que esté viendo, con los filtros ya aplicados.',
+    'Baje cualquier gráfica como imagen para pegarla en su informe o mandarla por mensaje.',
+    'Revise el resumen de granjas: le dice de un vistazo cuál granja lleva días sin registrar datos.',
+    'Dé acceso a su encargado de granja: él anota los datos del día y usted los revisa desde donde esté.',
+    'Anote también las otras salidas (descarte, venta): si no, la cuenta de aves vivas se le va a ir subiendo.',
+    'Las columnas que dicen "tabla" las llena la app con la guía oficial de su línea genética; usted no tiene que buscarlas.',
+    'En el menú, al final, está el manual de uso con cada pantalla explicada.',
+];
+/**
+ * Consejos personalizados (4.3.0, punto 7 fase 2). El servidor manda, en el snapshot, las partes más
+ * bajas del aprovechamiento de SUS granjas (`consejosUso`); aquí viven el texto y a qué pantalla
+ * lleva cada uno. En vez de una captura fija —que se vuelve mentira en cuanto cambia una pantalla—
+ * el consejo lleva al usuario a la pantalla de verdad y le marca el botón o el campo que no usa.
+ */
+const USO_DONDE = {
+    constancia: { vista: 'registros', sel: '[data-action="new-registro"]', donde: 'Registros diarios',
+        texto: c => `En ${c.granja} (${c.linea.toLowerCase()}) solo se anotaron datos ${c.detalle}. Anotar todos los días y en todas las galeras es lo que más le sube el aprovechamiento a la app.` },
+    pesajes: { vista: 'pesajes', sel: '[data-action="new-pesaje"]', donde: 'Pesajes por muestra',
+        texto: c => `En ${c.granja} no se está pesando una muestra cada semana (${c.detalle}). La app compara ese peso con la guía de su línea genética y le dice si el lote va bajo, dentro o sobre.` },
+    estres: { vista: 'ambiente', sel: '[data-action="new-lectura"]', donde: 'Estrés calórico',
+        texto: c => `En ${c.granja} casi no hay lecturas de temperatura y humedad (${c.detalle}). Con las lecturas de las horas de más calor la app calcula el índice de estrés calórico y le avisa del nivel.` },
+    serologia: { vista: 'serologia', sel: '[data-action="new-serologia"]', donde: 'Serología por lote',
+        texto: c => `En ${c.granja} no hay serología cargada (${c.detalle}). Si su veterinario le entrega resultados, la app los grafica por enfermedad y le calcula cuándo revisar la vacunación.` },
+    concentrado: { vista: 'concentrado', sel: '[data-action="new-compra"]', donde: 'Compras de concentrado',
+        texto: c => `En ${c.granja} no hay compras de concentrado anotadas (${c.detalle}). Con el costo de cada compra la app le dice cuánto le cuesta el quintal y cuánto lleva gastado.` },
+    lotes: { vista: 'granja', sel: '[data-action="edit-lote"]', donde: 'la granja',
+        texto: c => `En ${c.granja} hay lotes abiertos sin todos sus datos (${c.detalle}). Sin las aves iniciales, la edad al iniciar y el costo por ave no se puede comparar con la guía ni calcular el costo.` },
+    campos: { vista: 'registros', sel: '[data-action="new-registro"]', donde: 'Registros diarios',
+        texto: c => `En ${c.granja} hay campos del registro diario que nunca se llenan (${c.detalle}). Cada campo vacío es un indicador que la app no le puede calcular.` },
+};
+const DIAS_CONSEJO_REVISADO = 30;
+/** Los consejos de esta cuenta que no estén marcados como "ya revisado" hace poco. */
+function consejosPersonales() {
+    const lista = (state.db && state.db.consejosUso) || [];
+    const hoy = new Date().toISOString().slice(0, 10);
+    return lista.filter((c) => {
+        if (!USO_DONDE[c.k]) return false;
+        const visto = leerPref(`granjas.consejo.${(state.me || {}).ID || ''}.${c.clave}`, '');
+        return !visto || visto <= addDays(hoy, -DIAS_CONSEJO_REVISADO);
+    });
+}
+
+// `turno` arranca al azar: la carga suele durar menos que los 7 segundos del cambio, así que si
+// empezara siempre igual, una clase de consejo no se vería nunca.
+const carga = { pct: 0, timer: null, consejos: null, usados: [], usadosApp: [], turno: Math.floor(Math.random() * 2) };
 function pintarCarga() {
     const p = Math.round(carga.pct);
     const relleno = $('#carga-relleno');
@@ -5581,11 +5982,29 @@ function pintarCarga() {
 function siguienteConsejo() {
     const caja = $('#consejo');
     if (!caja) return;
-    if (carga.usados.length >= CONSEJOS.length) carga.usados = [];
-    const libres = CONSEJOS.map((_, i) => i).filter(i => !carga.usados.includes(i));
+    // Se turnan: una buena práctica avícola y un consejo de uso de la app. Dentro de cada clase no se
+    // repite ninguno hasta haberlos mostrado todos.
+    // Si la cuenta tiene consejos personalizados, salen dos de cada tres vueltas (el cliente los pidió
+    // más seguido que los genéricos); si no, se turnan una buena práctica y un consejo de uso.
+    const personales = consejosPersonales();
+    const vuelta = carga.turno;
+    carga.turno += 1;
+    if (personales.length && vuelta % 3 !== 2) {
+        const c = personales[Math.floor(vuelta / 3) % personales.length];
+        $('#consejo-tipo') && ($('#consejo-tipo').textContent = 'Aproveche la app');
+        $('#consejo-texto').textContent = USO_DONDE[c.k].texto(c);
+        caja.hidden = false;
+        return;
+    }
+    const app = vuelta % 2 === 1;
+    const lista = app ? CONSEJOS_APP : CONSEJOS;
+    const clave = app ? 'usadosApp' : 'usados';
+    if (carga[clave].length >= lista.length) carga[clave] = [];
+    const libres = lista.map((_, i) => i).filter(i => !carga[clave].includes(i));
     const i = libres[Math.floor(Math.random() * libres.length)];
-    carga.usados.push(i);
-    $('#consejo-texto').textContent = CONSEJOS[i];
+    carga[clave].push(i);
+    $('#consejo-tipo') && ($('#consejo-tipo').textContent = app ? 'Aproveche la app' : 'Buena práctica');
+    $('#consejo-texto').textContent = lista[i];
     caja.hidden = false;
 }
 function iniciarCarga(texto) {
@@ -5613,6 +6032,7 @@ async function bootSession(forceRefresh = false) {
         await loadSnapshot({ forceRefresh });
         await terminarCarga();
         if (state.mustChangePassword) return showPasswordScreen();
+        state.consejo = consejosPersonales()[0] || null;
         renderChrome();
         showScreen('app');
         syncMenuButton();
