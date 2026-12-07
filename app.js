@@ -249,7 +249,7 @@ const MSG = {
     NETWORK: 'No hay conexión. Revisa tu internet e intenta de nuevo.',
     BAD_RESPONSE: 'No pudimos confirmar si la operación se completó. Revisa la información actualizada antes de intentarlo de nuevo.',
 };
-const READ_ACTIONS = new Set(['getSnapshot', 'getRegistros', 'getResumen', 'getPesajes', 'getAmbiente', 'getBitacora', 'getAccesos', 'verifyAudit']);
+const READ_ACTIONS = new Set(['getSnapshot', 'getRegistros', 'getResumen', 'getPesajes', 'getAmbiente', 'getBitacora', 'getAccesos', 'verifyAudit', 'getAvesDelDia']);
 const ACCESS_CODES = new Set(['NOT_REGISTERED', 'SUSPENDED', 'ACCOUNT_LOCKED']);
 
 async function api(action, payload = {}, { forceRefresh = false, retried = false } = {}) {
@@ -441,7 +441,7 @@ const navesDe = sectorId => state.db.naves.filter(n => n.SectorID === sectorId).
 /** Naves (galeras) de un lote, con sus aves y fechas. Un lote de antes de 4.1.0 sin filas: su nave. */
 function navesDelLote(l) {
     const filas = (state.db.loteNaves || []).filter(x => x.LoteID === l.LoteID);
-    return filas.length ? filas : [{ NaveID: l.NaveID, AvesIniciales: l.AvesIniciales, Desde: l.FechaInicio, Hasta: '', AvesSalida: '' }];
+    return filas.length ? filas : [{ NaveID: l.NaveID, AvesIniciales: l.AvesIniciales, AvesInicialesMachos: l.AvesInicialesMachos, Desde: l.FechaInicio, Hasta: '', AvesSalida: '' }];
 }
 /** Naves del lote que siguen en él (sin fecha de salida). */
 const navesVigentes = l => navesDelLote(l).filter(x => !x.Hasta);
@@ -596,23 +596,31 @@ function claveSemana(r) {
 // genéticas a la vez, cada lote pesa según sus aves.
 const POR_AVES = new Set(['MortalidadPorcentaje', 'ConsumoGramosAveDia', 'PosturaPorcentaje', 'PesoCorporalReal',
     'PesoCorporalTabla', 'PosturaTabla', 'ConsumoTabla', 'MortalidadIdeal']);
-const ULTIMO_LOTE = new Set(['NumeroAves', 'MortalidadAcumulada']);
+// Reproductora (4.4.0): lo de los machos se pondera por los machos del día.
+const POR_MACHOS = new Set(['MortalidadMachosPorcentaje', 'ConsumoGramosMachos', 'PesoCorporalMachos', 'PesoCorporalMachosTabla']);
+const ULTIMO_LOTE = new Set(['NumeroAves', 'MortalidadAcumulada', 'NumeroAvesMachos', 'MortalidadAcumuladaMachos']);
 const claveLote = r => r.LoteID || r.NaveID || r.GranjaID;
 function aggregate(regs, campos, keyFn) {
     const map = new Map();
     regs.forEach((r) => {
         const k = keyFn(r);
         let g = map.get(k);
-        if (!g) { g = { key: k, n: 0, s: {}, c: {}, w: {}, wd: {}, last: new Map(), alim: 0, gan: 0, qqDoc: 0, huevos: 0, sucio: 0, recogidos: 0 }; map.set(k, g); }
+        if (!g) { g = { key: k, n: 0, s: {}, c: {}, w: {}, wd: {}, last: new Map(), alim: 0, gan: 0, qqDoc: 0, huevos: 0, sucio: 0, recogidos: 0, hInc: 0, hTotI: 0, hFar: 0, hTotF: 0 }; map.set(k, g); }
         g.n++;
         const aves = toNum(r.NumeroAves);
+        const machos = toNum(r.NumeroAvesMachos);
         campos.forEach((c) => {
             const v = toNum(r[c.k]);
             if (v === null) return;
             g.s[c.k] = (g.s[c.k] || 0) + v;
             g.c[c.k] = (g.c[c.k] || 0) + 1;
             if (POR_AVES.has(c.k) && aves > 0) { g.w[c.k] = (g.w[c.k] || 0) + v * aves; g.wd[c.k] = (g.wd[c.k] || 0) + aves; }
+            if (POR_MACHOS.has(c.k) && machos > 0) { g.w[c.k] = (g.w[c.k] || 0) + v * machos; g.wd[c.k] = (g.wd[c.k] || 0) + machos; }
         });
+        // Huevo de Reproductora: % incubable y % fárfaro = Σ de cada uno ÷ Σ huevo total (de los días con el dato).
+        const hTot = toNum(r.HuevoTotal), hInc = toNum(r.HuevoIncubable), hFar = toNum(r.HuevoFarfaro);
+        if (hTot > 0 && hInc !== null) { g.hInc += hInc; g.hTotI += hTot; }
+        if (hTot > 0 && hFar !== null) { g.hFar += hFar; g.hTotF += hTot; }
         const alim = toNum(r.AlimentoKg), gan = toNum(r.GananciaKg);
         if (alim !== null && gan > 0) { g.alim += alim; g.gan += gan; }
         // Postura: alimento por docena = Σ alimento ÷ (Σ huevo limpio ÷ 12), de los días con ambos datos.
@@ -639,18 +647,21 @@ function gAvg(g, k) {
     if (k === 'HuevoSucioPorcentaje') return g.recogidos > 0 ? g.sucio / g.recogidos * 100 : null;
     // Conversión de postura: Σ kg de alimento ÷ Σ cajas de huevo limpio.
     if (k === 'AlimentoPorCaja') return g.huevos > 0 ? g.qqDoc * KG_QUINTAL / (g.huevos / huevosPorCaja()) : null;
-    if (k === 'MortalidadAcumuladaPorcentaje') {
+    if (k === 'HuevoIncubablePorcentaje') return g.hTotI > 0 ? g.hInc / g.hTotI * 100 : null;
+    if (k === 'HuevoFarfaroPorcentaje') return g.hTotF > 0 ? g.hFar / g.hTotF * 100 : null;
+    if (k === 'MortalidadAcumuladaPorcentaje' || k === 'MortalidadAcumuladaMachosPorcentaje') {
+        const m_ = k === 'MortalidadAcumuladaPorcentaje' ? ['MortalidadAcumulada', 'AvesIniciales'] : ['MortalidadAcumuladaMachos', 'AvesInicialesMachos'];
         let m = 0, ini = 0;
-        g.last.forEach((r) => { const a = toNum(r.MortalidadAcumulada), i = toNum(r.AvesIniciales); if (a !== null && i > 0) { m += a; ini += i; } });
+        g.last.forEach((r) => { const a = toNum(r[m_[0]]), i = toNum(r[m_[1]]); if (a !== null && i > 0) { m += a; ini += i; } });
         if (ini) return m / ini * 100;
     }
-    if (POR_AVES.has(k) && g.wd[k]) return g.w[k] / g.wd[k];
+    if ((POR_AVES.has(k) || POR_MACHOS.has(k)) && g.wd[k]) return g.w[k] / g.wd[k];
     return g.c[k] ? g.s[k] / g.c[k] : null;
 }
 const gSum = (g, k) => (ULTIMO_LOTE.has(k) ? gUltimo(g, k) : g?.c[k] ? g.s[k] : null);
 const gVal = (g, c) => (c.agg === 'suma' || ULTIMO_LOTE.has(c.k) ? gSum(g, c.k) : gAvg(g, c.k));
 /** Sufijo de columna en tablas agregadas. */
-const sufijoAgg = c => (c.agg === 'suma' ? ' (total)' : ULTIMO_LOTE.has(c.k) ? ' (último día)' : POR_AVES.has(c.k) ? ' (ponderado)' : ' (prom.)');
+const sufijoAgg = c => (c.agg === 'suma' ? ' (total)' : ULTIMO_LOTE.has(c.k) ? ' (último día)' : POR_AVES.has(c.k) || POR_MACHOS.has(c.k) || ['HuevoIncubablePorcentaje', 'HuevoFarfaroPorcentaje'].includes(c.k) ? ' (ponderado)' : ' (prom.)');
 /** Valor agregado listo para mostrar (pesos convertidos, 2–3 decimales). */
 function gShow(g, c) {
     const v = gVal(g, c);
@@ -680,15 +691,30 @@ const CHARTS_ZOO = [
     { id: 'iec', title: 'Índice de estrés calórico (máx. del día)', icon: 'thermometer', type: 'line', series: [['IndiceEstresCalorico', 'IEC (°C + % HR)', 'primary']] },
     { id: 'muertes', title: 'Mortalidad (aves)', icon: 'bird', type: 'bar', series: [['MortalidadNominal', 'Mortalidad (aves)', 'primary']] },
 ];
+/**
+ * Reproductora (4.4.0): hembras y machos en la misma gráfica para compararlos (la tabla de la guía es de
+ * hembras), y la producción de huevo, que es solo de las hembras.
+ */
+const CHARTS_REPRODUCTORA = [
+    { id: 'postura', title: 'Postura (% sobre hembras)', icon: 'egg', unit: '%', type: 'area', series: [['PosturaPorcentaje', 'Huevo total ÷ hembras', 'primary']] },
+    { id: 'huevo-repro', title: 'Huevo incubable y fárfaro (%)', icon: 'egg', unit: '%', type: 'line', series: [['HuevoIncubablePorcentaje', 'Incubable', 'primary'], ['HuevoFarfaroPorcentaje', 'Fárfaro', 'o2']] },
+    { id: 'peso', title: 'Peso corporal', icon: 'scale', type: 'line', peso: true, banda: true, series: [['PesoCorporalReal', 'Hembras (pesaje)', 'primary'], ['PesoCorporalTabla', 'Estándar de hembras', 'tabla', true], ['PesoCorporalMachos', 'Machos (pesaje)', 'o2'], ['PesoCorporalMachosTabla', 'Estándar de machos', 'o2', true]] },
+    { id: 'conversion', title: 'Conversión alimenticia (hembras)', icon: 'wheat', type: 'line', series: [['ConversionAlimenticia', 'Conversión (kg alimento / kg ganado)', 'primary']] },
+    { id: 'mortalidad-acum', title: 'Mortalidad acumulada del lote (%)', icon: 'activity', unit: '%', type: 'line', series: [['MortalidadAcumuladaPorcentaje', 'Hembras', 'primary'], ['MortalidadIdeal', 'Ideal de hembras', 'tabla', true], ['MortalidadAcumuladaMachosPorcentaje', 'Machos', 'o2']] },
+    { id: 'mortalidad', title: 'Mortalidad del día (%)', icon: 'activity', unit: '%', type: 'line', series: [['MortalidadPorcentaje', 'Hembras', 'primary'], ['MortalidadMachosPorcentaje', 'Machos', 'o2']] },
+    { id: 'consumo', title: 'Consumo de alimento (g/ave/día)', icon: 'wheat', unit: 'g', type: 'area', series: [['ConsumoGramosAveDia', 'Hembras', 'primary'], ['ConsumoTabla', 'Tabla de hembras', 'tabla', true], ['ConsumoGramosMachos', 'Machos', 'o2']] },
+    { id: 'iec', title: 'Índice de estrés calórico (máx. del día)', icon: 'thermometer', type: 'line', series: [['IndiceEstresCalorico', 'IEC (°C + % HR)', 'primary']] },
+    { id: 'muertes', title: 'Mortalidad (aves)', icon: 'bird', type: 'bar', series: [['MortalidadNominal', 'Hembras', 'primary'], ['MortalidadMachos', 'Machos', 'o2']] },
+];
 /** Mínimo y máximo de la tabla de la línea genética (los calcula el servidor en cada registro). */
 const CAMPOS_BANDA = [{ k: 'PesoTablaMinimo', agg: 'promedio', peso: true }, { k: 'PesoTablaMaximo', agg: 'promedio', peso: true }];
 const CHARTS = {
-    Reproductora: CHARTS_ZOO,
+    Reproductora: CHARTS_REPRODUCTORA,
     Engorde: CHARTS_ZOO,
     // En postura, la conversión es huevo producido contra alimento (por docena y por kg de huevo).
     Postura: [
         { id: 'postura', title: 'Postura / huevo (%)', icon: 'egg', unit: '%', type: 'area', series: [['PosturaPorcentaje', 'Postura real', 'primary'], ['PosturaTabla', 'Tabla', 'tabla', true]] },
-        { id: 'huevo', title: 'Clasificación de huevo', icon: 'chart-column', type: 'bar', stack: true, series: [['HuevoPiwi', 'Piwi', 'o1'], ['HuevoMediano', 'Mediano', 'o2'], ['HuevoGrande', 'Grande', 'o3'], ['HuevoExtragrande', 'Extragrande', 'o4']] },
+        { id: 'huevo', title: 'Clasificación de huevo', icon: 'chart-column', type: 'bar', stack: true, series: [['HuevoPiwi', 'Piwi', 'o1'], ['HuevoMediano', 'Mediano', 'o2'], ['HuevoGrande', 'Grande', 'o3'], ['HuevoExtragrande', 'Extragrande', 'o4'], ['HuevoJumbo', 'Jumbo', 'o5']] },
         { id: 'caja', title: 'Conversión alimenticia (kg de alimento por caja de huevo)', icon: 'wheat', type: 'line', series: [['AlimentoPorCaja', 'kg de alimento por caja', 'primary']] },
         { id: 'sucio', title: 'Huevo sucio (%)', icon: 'egg', unit: '%', type: 'line', series: [['HuevoSucioPorcentaje', 'Huevo sucio del día', 'primary']] },
     ].concat(CHARTS_ZOO.filter(c => c.id !== 'conversion')),
@@ -1129,7 +1155,7 @@ function filtrarLote(rows) {
 }
 
 /** Campos "tabla" de la línea genética que se dibujan desde la guía (no desde los registros). */
-const CAMPOS_TABLA = ['PesoCorporalTabla', 'PesoTablaMinimo', 'PesoTablaMaximo', 'PosturaTabla', 'ConsumoTabla', 'MortalidadIdeal'];
+const CAMPOS_TABLA = ['PesoCorporalTabla', 'PesoTablaMinimo', 'PesoTablaMaximo', 'PosturaTabla', 'ConsumoTabla', 'MortalidadIdeal', 'PesoCorporalMachosTabla'];
 /**
  * Tabla de la línea genética en TODO el rango elegido, aunque no haya registros (o las fechas aún no
  * hayan pasado): para cada lote del contexto con línea genética y edad al iniciar, cada día del rango
@@ -1150,22 +1176,28 @@ function tablaProyectada(linea, agr) {
     const hasta = state.f.hasta || today();
     // Curvas de peso indexadas una vez (no se filtra la lista completa en cada día).
     const curvas = new Map();
-    const curva = (gen) => {
-        if (!curvas.has(gen)) {
-            curvas.set(gen, state.db.estandares.filter(x => x.LineaGenetica === gen && x.Tipo === tipo)
+    const curva = (gen, tp = tipo) => {
+        const id = gen + '|' + tp;
+        if (!curvas.has(id)) {
+            curvas.set(id, state.db.estandares.filter(x => x.LineaGenetica === gen && x.Tipo === tp)
                 .map(x => ({ d: Number(x.EdadDias), min: toNum(x.MinimoG), std: toNum(x.EstandarG), max: toNum(x.MaximoG) })).sort((p, q) => p.d - q.d));
         }
-        return curvas.get(gen);
+        return curvas.get(id);
     };
-    const pesoEn = (gen, dias) => {
-        const f = curva(gen);
+    const enCurva = (f, dias) => {
         if (!f.length || dias < f[0].d || dias > f[f.length - 1].d) return null;
         let i = 0;
         while (i < f.length - 1 && f[i + 1].d <= dias) i++;
         const a = f[i], b = f[Math.min(i + 1, f.length - 1)];
         const t = b.d === a.d ? 0 : (dias - a.d) / (b.d - a.d);
-        const mezcla = k => (a[k] === null || b[k] === null ? null : a[k] + (b[k] - a[k]) * t);
-        return { PesoCorporalTabla: mezcla('std'), PesoTablaMinimo: mezcla('min'), PesoTablaMaximo: mezcla('max') };
+        return k => (a[k] === null || b[k] === null ? null : a[k] + (b[k] - a[k]) * t);
+    };
+    const pesoEn = (gen, dias) => {
+        const mezcla = enCurva(curva(gen), dias);
+        const v = mezcla ? { PesoCorporalTabla: mezcla('std'), PesoTablaMinimo: mezcla('min'), PesoTablaMaximo: mezcla('max') } : {};
+        // Reproductora: también la curva de macho reproductor (solo el estándar; la banda es la de hembras).
+        if (linea === 'Reproductora') { const m = enCurva(curva(gen, 'ReproductoraMacho'), dias); v.PesoCorporalMachosTabla = m ? m('std') : null; }
+        return v;
     };
     const acum = new Map();   // clave → { campo: [Σ valor × aves, Σ aves] }
     const conTabla = new Set();
@@ -1321,8 +1353,9 @@ function indicadoresLotes(regs, linea) {
         const l = r.LoteID && loteById(r.LoteID);
         return l ? l.Estado === 'Activo' : naveById(r.NaveID)?.Estado === 'Activo';
     };
-    const out = { avesVivas: 0, lotes: 0, mortRango: null, mortAcum: null, muertasAcum: 0, iniciales: 0, peso: null, pesoTabla: null };
+    const out = { avesVivas: 0, lotes: 0, mortRango: null, mortAcum: null, muertasAcum: 0, iniciales: 0, peso: null, pesoTabla: null, machosVivos: 0, mortAcumM: null, pesoM: null };
     let muertasRango = 0, avesInicioRango = 0, pp = 0, pt = 0, pa = 0;
+    let iniM = 0, acumM = 0, ppM = 0, paM = 0;
     porLote.forEach((lista) => {
         lista.sort((a, b) => (String(a.Fecha) < String(b.Fecha) ? -1 : 1));
         const primero = lista[0], ultimo = lista[lista.length - 1];
@@ -1343,7 +1376,18 @@ function indicadoresLotes(regs, linea) {
             pp += toNum(pesado.PesoCorporalReal) * w; pa += w;
             if (toNum(pesado.PesoCorporalTabla) !== null) pt += toNum(pesado.PesoCorporalTabla) * w;
         }
+        if (linea === 'Reproductora') {
+            // Machos (4.4.0): vivos al final del último día, mortalidad acumulada y último pesaje.
+            const m = toNum(ultimo.NumeroAvesMachos);
+            if (m !== null) out.machosVivos += Math.max(0, m - (toNum(ultimo.MortalidadMachos) || 0) - (toNum(ultimo.OtrasSalidasMachos) || 0));
+            const iM = toNum(ultimo.AvesInicialesMachos), aM = toNum(ultimo.MortalidadAcumuladaMachos);
+            if (iM > 0 && aM !== null) { iniM += iM; acumM += aM; }
+            const pesadoM = [...lista].reverse().find(r => toNum(r.PesoCorporalMachos) !== null);
+            if (pesadoM) { const w = toNum(pesadoM.NumeroAvesMachos) || 1; ppM += toNum(pesadoM.PesoCorporalMachos) * w; paM += w; }
+        }
     });
+    if (iniM) out.mortAcumM = acumM / iniM * 100;
+    if (paM) out.pesoM = ppM / paM;
     if (avesInicioRango) out.mortRango = muertasRango / avesInicioRango * 100;
     if (out.iniciales) out.mortAcum = out.muertasAcum / out.iniciales * 100;
     if (pa) { out.peso = pp / pa; out.pesoTabla = pt ? pt / pa : null; }
@@ -1438,20 +1482,33 @@ function viewDashboard() {
     const ind = indicadoresLotes(regs, linea);
     const pc = k => campoDe(linea, k);
     let k = kpi('Registros', nf.format(regs.length), rango, 'clipboard-list')
-        + kpi('Aves vivas', nf.format(ind.avesVivas), `${nf.format(ind.lotes)} ${ind.lotes === 1 ? 'lote abierto' : 'lotes abiertos'} · último día registrado`, 'bird');
+        + (linea === 'Reproductora'
+            ? kpi('Aves vivas', nf.format(ind.avesVivas + ind.machosVivos), `${nf.format(ind.avesVivas)} hembras · ${nf.format(ind.machosVivos)} machos · ${nf.format(ind.lotes)} ${ind.lotes === 1 ? 'lote abierto' : 'lotes abiertos'}`, 'bird')
+            : kpi('Aves vivas', nf.format(ind.avesVivas), `${nf.format(ind.lotes)} ${ind.lotes === 1 ? 'lote abierto' : 'lotes abiertos'} · último día registrado`, 'bird'));
     if (linea === 'Incubadora') {
         const inc = gSum(tot, 'HuevoIncubable'), nac = gSum(tot, 'Nacimiento');
         k += kpi('Huevo incubable', fmtNum(inc), `Transferencia ${fmtNum(gSum(tot, 'HuevoTransferencia'))}`, 'egg')
             + kpi('Nacimiento', fmtNum(nac), inc ? `${fmtNum(round(nac / inc * 100))} % del incubable` : '', 'trending-up')
             + kpi('Peso de huevo', fmtPeso(gAvg(tot, 'PesoHuevo')), 'Promedio de los pesajes', 'scale');
     } else {
-        k += kpi('Mortalidad del rango', fmtNum(gSum(tot, 'MortalidadNominal')), ind.mortRango !== null ? `${fmtNum(round(ind.mortRango, 2))} % de las aves al inicio del rango` : '', 'activity')
-            + kpi('Mortalidad acumulada', ind.mortAcum !== null ? `${fmtNum(round(ind.mortAcum, 2))} %` : '—', ind.mortAcum !== null ? `${nf.format(ind.muertasAcum)} de ${nf.format(ind.iniciales)} aves iniciales (lotes abiertos)${refTabla(tot, 'MortalidadIdeal', 'ideal', ' %', 2)}` : 'Los lotes abiertos no tienen aves iniciales', 'activity')
-            + kpi('Consumo', `${fmtNum(gSum(tot, 'ConsumoQuintalesTotal'))} qq`, `${fmtNum(round(gAvg(tot, 'ConsumoGramosAveDia'), 1))} g/ave/día (ponderado por aves)${refTabla(tot, 'ConsumoTabla', 'tabla', ' g')}`, 'wheat')
-            + kpi('Peso corporal', fmtPeso(ind.peso), ind.peso !== null ? `Tabla ${fmtPeso(ind.pesoTabla)} · último pesaje de cada lote abierto` : 'Sin pesajes de lotes abiertos', 'scale')
+        // Reproductora (4.4.0): estas tarjetas son de las hembras; los machos tienen la suya.
+        const sx = linea === 'Reproductora' ? ' (hembras)' : '';
+        k += kpi(`Mortalidad del rango${sx}`, fmtNum(gSum(tot, 'MortalidadNominal')), ind.mortRango !== null ? `${fmtNum(round(ind.mortRango, 2))} % de las aves al inicio del rango` : '', 'activity')
+            + kpi(`Mortalidad acumulada${sx}`, ind.mortAcum !== null ? `${fmtNum(round(ind.mortAcum, 2))} %` : '—', ind.mortAcum !== null ? `${nf.format(ind.muertasAcum)} de ${nf.format(ind.iniciales)} aves iniciales (lotes abiertos)${refTabla(tot, 'MortalidadIdeal', 'ideal', ' %', 2)}` : 'Los lotes abiertos no tienen aves iniciales', 'activity')
+            + kpi(`Consumo${sx}`, `${fmtNum(gSum(tot, 'ConsumoQuintalesTotal'))} qq`, `${fmtNum(round(gAvg(tot, 'ConsumoGramosAveDia'), 1))} g/ave/día (ponderado por aves)${refTabla(tot, 'ConsumoTabla', 'tabla', ' g')}`, 'wheat')
+            + kpi(`Peso corporal${sx}`, fmtPeso(ind.peso), ind.peso !== null ? `Tabla ${fmtPeso(ind.pesoTabla)} · último pesaje de cada lote abierto` : 'Sin pesajes de lotes abiertos', 'scale')
             + (linea === 'Postura'
                 ? kpi('Conversión', fmtNum(round(gAvg(tot, 'AlimentoPorCaja'), 2)), `kg de alimento por caja de ${nf.format(huevosPorCaja())} huevos limpios`, 'wheat')
                 : kpi('Conversión', fmtNum(round(gAvg(tot, 'ConversionAlimenticia'), 3)), 'kg de alimento ÷ kg ganados', 'wheat'));
+        if (linea === 'Reproductora') {
+            // Machos y huevo (4.4.0). Las tarjetas de arriba (mortalidad, consumo, peso) son de las hembras.
+            k += kpi('Machos', ind.mortAcumM !== null ? `${fmtNum(round(ind.mortAcumM, 2))} % mort. acum.` : '—',
+                `${fmtNum(gSum(tot, 'MortalidadMachos'))} muertos en el rango · ${fmtNum(round(gAvg(tot, 'ConsumoGramosMachos'), 1))} g/ave/día${ind.pesoM !== null ? ` · peso ${fmtPeso(ind.pesoM)}` : ''}`, 'bird');
+            const postura = gAvg(tot, 'PosturaPorcentaje'), inc = gAvg(tot, 'HuevoIncubablePorcentaje'), far = gAvg(tot, 'HuevoFarfaroPorcentaje');
+            k += kpi('Postura', postura !== null ? `${fmtNum(round(postura, 2))} %` : '—', `${fmtNum(gSum(tot, 'HuevoTotal'))} huevos ÷ hembras del día`, 'egg')
+                + kpi('Huevo incubable', inc !== null ? `${fmtNum(round(inc, 2))} %` : '—', inc !== null ? `${fmtNum(gSum(tot, 'HuevoIncubable'))} de ${fmtNum(gSum(tot, 'HuevoTotal'))} huevos` : 'No se ha anotado huevo incubable', 'egg')
+                + kpi('Huevo fárfaro', far !== null ? `${fmtNum(round(far, 2))} %` : '—', far !== null ? `${fmtNum(gSum(tot, 'HuevoFarfaro'))} de ${fmtNum(gSum(tot, 'HuevoTotal'))} huevos` : 'No se ha anotado huevo fárfaro', 'egg');
+        }
         if (linea === 'Postura') {
             k += kpi('Postura', `${fmtNum(round(gAvg(tot, 'PosturaPorcentaje'), 2))} %`, `Huevo limpio ÷ aves del día · tabla ${fmtNum(round(gAvg(tot, 'PosturaTabla'), 2))}`, 'egg');
             const sucioPct = gAvg(tot, 'HuevoSucioPorcentaje');
@@ -1543,13 +1600,14 @@ function panorama(linea, regs, campos, tot, rango) {
     // 2. Dona
     let d;
     if (linea === 'Postura') {
-        const k = ['HuevoPiwi', 'HuevoMediano', 'HuevoGrande', 'HuevoExtragrande'];
-        d = { title: 'Clasificación de huevo', labels: ['Piwi', 'Mediano', 'Grande', 'Extragrande'], values: k.map(x => gSum(tot, x) || 0), colors: [PALETTE.o1, PALETTE.o2, PALETTE.o3, PALETTE.o4], centerLabel: 'huevos' };
+        const k = ['HuevoPiwi', 'HuevoMediano', 'HuevoGrande', 'HuevoExtragrande', 'HuevoJumbo'];
+        d = { title: 'Clasificación de huevo', labels: ['Piwi', 'Mediano', 'Grande', 'Extragrande', 'Jumbo'], values: k.map(x => gSum(tot, x) || 0), colors: [PALETTE.o1, PALETTE.o2, PALETTE.o3, PALETTE.o4, PALETTE.o5], centerLabel: 'huevos' };
         // Reparto que publica la guía de la línea genética para esas edades: se pone junto a cada
         // calibre para poder comparar de un vistazo. Si la guía no lo publica, no se escribe nada.
         const guia = k.map(x => gSum(tot, `${x}Tabla`) || 0);
         const sumaGuia = guia.reduce((a, b) => a + b, 0);
-        if (sumaGuia > 0) d.labels = d.labels.map((l, i) => `${l} (guía ${fmtNum(round(guia[i] / sumaGuia * 100, 1))} %)`);
+        // El jumbo (80 g o más) no lo publica ninguna guía: se dice así, no "guía 0 %".
+        if (sumaGuia > 0) d.labels = d.labels.map((l, i) => k[i] === 'HuevoJumbo' ? `${l} (la guía no lo publica)` : `${l} (guía ${fmtNum(round(guia[i] / sumaGuia * 100, 1))} %)`);
     } else if (linea === 'Incubadora') {
         const inc = gSum(tot, 'HuevoIncubable') || 0, nac = gSum(tot, 'Nacimiento') || 0;
         d = { title: 'Huevo incubable: nacidos y no nacidos', labels: ['Nacimiento', 'No nacidos'], values: [nac, Math.max(0, inc - nac)], colors: [PALETTE.primary, PALETTE.tabla], centerLabel: 'huevos incubables' };
@@ -1672,7 +1730,7 @@ function viewPesajes() {
             { k: 'Muestra', l: 'Muestra', t: 'num' },
             pesoCol('PromedioG', 'Promedio'), pesoCol('MinimoG', 'Mínimo'), pesoCol('MaximoG', 'Máximo'),
             { k: 'CV', l: 'CV (%)', t: 'num' }, { k: 'Uniformidad', l: 'Uniformidad (%)', t: 'num' },
-        ])
+        ], linea === 'Reproductora' ? [{ k: 'Sexo', l: 'Aves pesadas', get: x => (x.Sexo === 'Macho' ? 'Machos' : 'Hembras') }] : [])
         .concat(linea === 'Incubadora' ? [] : [
             // Comparación con la curva de la línea genética a la edad de las aves.
             { k: 'SemanaEdad', l: 'Semana de edad', t: 'num' },
@@ -3155,17 +3213,19 @@ function viewEstandares() {
     const filas = r.data.estandares;
     const tiposGen = new Set(Object.values(state.db.geneticaDe || {}).flat());
     const geneticas = [...new Set(state.db.listas.filter(l => tiposGen.has(l.Tipo)).map(l => l.Valor))].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
-    const tipos = state.db.tiposEstandar?.length ? state.db.tiposEstandar : ['Comercial', 'Reproductora'];
+    const tipos = state.db.tiposEstandar?.length ? state.db.tiposEstandar : ['Comercial', 'Reproductora', 'ReproductoraMacho'];
+    const NOMBRE_TIPO = { Comercial: 'Comercial (postura y engorde)', Reproductora: 'Hembra reproductora', ReproductoraMacho: 'Macho reproductor' };
+    const LETRA_TIPO = { Comercial: 'C', Reproductora: 'R', ReproductoraMacho: 'M' };
     const conTabla = new Set(filas.map(x => `${x.LineaGenetica}|${x.Tipo}`));
     if (!state.estGen || !geneticas.includes(state.estGen)) state.estGen = geneticas.find(g => conTabla.has(`${g}|Comercial`)) || geneticas[0] || '';
     if (!tipos.includes(state.estTipo)) state.estTipo = 'Comercial';
     const curva = filas.filter(x => x.LineaGenetica === state.estGen && x.Tipo === state.estTipo);
     state.estFilas = new Map(curva.map(x => [x.EstandarID, x]));
-    const cobertura = geneticas.map(g => `<span class="chip">${esc(g)} ${tipos.map(t => `<span class="badge ${conTabla.has(`${g}|${t}`) ? 'badge-ok' : 'badge-muted'}" title="${esc(t)}">${esc(t === 'Comercial' ? 'C' : 'R')}${conTabla.has(`${g}|${t}`) ? '' : ' —'}</span>`).join(' ')}</span>`).join('');
+    const cobertura = geneticas.map(g => `<span class="chip">${esc(g)} ${tipos.map(t => `<span class="badge ${conTabla.has(`${g}|${t}`) ? 'badge-ok' : 'badge-muted'}" title="${esc(NOMBRE_TIPO[t] || t)}">${esc(LETRA_TIPO[t] || t)}${conTabla.has(`${g}|${t}`) ? '' : ' —'}</span>`).join(' ')}</span>`).join('');
     const filtros = `<div class="card filters-card"><div class="filters">
         <label class="field"><span>Línea genética</span><select data-change="est-gen">${geneticas.map(g => `<option${g === state.estGen ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select></label>
         <div class="filter-group"><span class="field-label">Tabla</span><div class="segmented" role="group" aria-label="Tabla">${tipos.map(t =>
-        `<button type="button" class="seg${t === state.estTipo ? ' is-active' : ''}" data-action="est-tipo" data-tipo="${esc(t)}" aria-pressed="${t === state.estTipo}">${esc(t === 'Comercial' ? 'Comercial (postura y engorde)' : 'Hembra reproductora')}</button>`).join('')}</div></div>
+        `<button type="button" class="seg${t === state.estTipo ? ' is-active' : ''}" data-action="est-tipo" data-tipo="${esc(t)}" aria-pressed="${t === state.estTipo}">${esc(NOMBRE_TIPO[t] || t)}</button>`).join('')}</div></div>
     </div></div>`;
     let html = filtros + `<div class="section-head"><p class="muted">Peso esperado por edad, tomado de la guía oficial de cada casa genética. Con esta tabla se juzga cada pesaje. Corrige una fila solo si la guía cambió (pide justificación y queda en la bitácora).</p>
         <button type="button" class="btn btn-primary" data-action="new-estandar">${ico('plus')}Agregar edad</button></div>`;
@@ -3209,7 +3269,7 @@ const ACCION_LABEL = {
     getSnapshot: 'Ingreso', passwordChanged: 'Cambio de contraseña',
     getRegistros: 'Consulta de registros', getResumen: 'Consulta de resumen', getBitacora: 'Consulta de bitácora',
     saveRegistro: 'Guardar registro', deleteRegistro: 'Eliminar registro', restoreRegistro: 'Restaurar registro',
-    getPesajes: 'Consulta de pesajes', savePesaje: 'Guardar pesaje', deletePesaje: 'Eliminar pesaje',
+    getPesajes: 'Consulta de pesajes', savePesaje: 'Guardar pesaje', deletePesaje: 'Eliminar pesaje', getAvesDelDia: 'Consulta de aves del día anterior',
     getAmbiente: 'Consulta de ambiente', saveLectura: 'Guardar lectura', deleteLectura: 'Eliminar lectura',
     saveSector: 'Guardar sector', setSectorEstado: 'Activar o desactivar sector', deleteSector: 'Eliminar sector',
     saveNave: 'Guardar nave', setNaveEstado: 'Activar o desactivar nave', deleteNave: 'Eliminar nave',
@@ -3436,13 +3496,18 @@ function infoUbicacion(naveId, fecha) {
         extra += `<br>Edad: <strong>${esc(textoEdad(dias))}</strong>` + (esp
             ? ` · Peso esperado (${esc(l.LineaGenetica)}): <strong>${esc(fmtPeso(esp.estandarG))}</strong>${esp.minimoG !== null ? ` (rango ${esc(fmtPeso(esp.minimoG))} – ${esc(fmtPeso(esp.maximoG))})` : ''}`
             : ` · Sin tabla de peso de ${esc(l.LineaGenetica)} para esta edad.`);
+        if (n.Linea === 'Reproductora') {
+            const espM = esperado(l.LineaGenetica, 'ReproductoraMacho', dias);
+            extra += espM ? ` · Machos: <strong>${esc(fmtPeso(espM.estandarG))}</strong>${espM.minimoG !== null ? ` (rango ${esc(fmtPeso(espM.minimoG))} – ${esc(fmtPeso(espM.maximoG))})` : ''}`
+                : ' · Machos: la guía de esta línea genética no publica su peso.';
+        }
     }
     return `<div class="alert alert-info">${ico('tag')}<span>Lote <strong>${esc(l.NumeroLote)}</strong> · Línea genética <strong>${esc(l.LineaGenetica)}</strong> · desde ${esc(fmtDate(l.FechaInicio))}${extra}</span>${boton}</div>`;
 }
 /** Peso esperado (g) de la nave en esa fecha, según la línea genética de su lote y la edad. */
-function esperadoPesaje(naveId, fecha) {
+function esperadoPesaje(naveId, fecha, macho = false) {
     const l = loteDeUbicacion(naveId, fecha);
-    return l ? esperado(l.LineaGenetica, tipoEstandar(l.Linea), edadDias(l, fecha)) : null;
+    return l ? esperado(l.LineaGenetica, macho ? 'ReproductoraMacho' : tipoEstandar(l.Linea), edadDias(l, fecha)) : null;
 }
 /** Estado del promedio (g) contra el rango: igual que el servidor. */
 function estadoPeso(promG, esp) {
@@ -3477,6 +3542,15 @@ function syncEdadRegistro(form, lote, fecha) {
         aves.title = auto ? 'Aves iniciales del lote menos la mortalidad y las salidas de los días anteriores' : '';
         aves.closest('.field')?.querySelector('.req')?.toggleAttribute('hidden', auto);
     }
+    // Reproductora (4.4.0): los machos se calculan igual si el lote tiene machos iniciales.
+    const machos = form?.elements.NumeroAvesMachos;
+    if (machos) {
+        const auto = toNum(lote?.AvesInicialesMachos) > 0;
+        machos.readOnly = auto;
+        if (auto && !machos.dataset.reg) machos.value = '';
+        machos.placeholder = auto ? 'Se calcula con el lote' : 'Si el lote no tiene machos iniciales';
+        machos.title = auto ? 'Machos iniciales del lote menos la mortalidad y las salidas de machos de los días anteriores' : '';
+    }
     const input = form?.elements.EdadSemanas;
     if (!input) return;
     const dias = edadDias(lote, fecha);
@@ -3510,10 +3584,17 @@ async function openRegistroModal(reg = null) {
     const propios = campos.filter(c => !generales.includes(c) && c.k !== 'Comentarios');
     const valor = c => (c.peso ? (reg ? round(enUnidad(reg[c.k], unidad), 4) : '') : reg?.[c.k]);
     const sec = (title, icon, list) => (list.length ? `<section class="form-section"><h3>${ico(icon)}${esc(title)}</h3><div class="form-grid">${list.map(c => inputFor(c, valor(c), { unidad })).join('')}</div></section>` : '');
+    // Reproductora (4.4.0): hembras, machos y huevo (solo de las hembras) en secciones aparte.
+    const grupos = linea === 'Reproductora'
+        ? sec('Datos del lote', LINEA_ICON[linea], campos.filter(c => !c.g && c.k !== 'Comentarios'))
+            + sec('Hembras', 'bird', campos.filter(c => c.g === 'Hembras'))
+            + sec('Machos', 'bird', campos.filter(c => c.g === 'Machos'))
+            + sec('Producción de huevo (hembras)', 'egg', campos.filter(c => c.g === 'Huevo'))
+        : `${sec('Datos zootécnicos', LINEA_ICON[linea], generales)}
+        ${sec(linea === 'Postura' ? 'Producción de huevo' : linea === 'Incubadora' ? 'Incubación' : 'Otros datos', linea === 'Postura' ? 'egg' : 'archive', propios)}`;
     const body = `<section class="form-section"><div class="form-grid">${ubic}</div></section>
         ${conPeso ? `<section class="form-section"><div class="row row-center"><span class="field-label">Los pesos de este formulario están en</span>${unidadSelect('UnidadPeso', unidad)}</div></section>` : ''}
-        ${sec('Datos zootécnicos', LINEA_ICON[linea], generales)}
-        ${sec(linea === 'Postura' ? 'Producción de huevo' : linea === 'Incubadora' ? 'Incubación' : 'Otros datos', linea === 'Postura' ? 'egg' : 'archive', propios)}
+        ${grupos}
         ${sec('Observaciones', 'clipboard-list', campos.filter(c => c.k === 'Comentarios'))}
         ${calculados.length ? alertBox('info', 'info', `Se calculan automáticamente: ${calculados.map(c => esc(c.l)).join(', ')}.`) : ''}
         ${reg ? `<section class="form-section">${justField('Explica qué se corrige y por qué.')}</section>` : ''}`;
@@ -3526,7 +3607,13 @@ async function openRegistroModal(reg = null) {
             const payload = { ...p, Linea: linea };
             if (reg) payload.RegistroID = reg.RegistroID;
             const aves = toNum(p.NumeroAves), muertas = toNum(p.MortalidadNominal);
-            if (aves !== null && muertas !== null && muertas > aves) throw new Error('La mortalidad no puede ser mayor que el número de aves.');
+            if (aves !== null && muertas !== null && muertas > aves) throw new Error(linea === 'Reproductora' ? 'La mortalidad de hembras no puede ser mayor que las hembras.' : 'La mortalidad no puede ser mayor que el número de aves.');
+            const machos = toNum(p.NumeroAvesMachos), muertosM = toNum(p.MortalidadMachos);
+            if (machos !== null && muertosM !== null && muertosM > machos) throw new Error('La mortalidad de machos no puede ser mayor que los machos.');
+            const tot = toNum(p.HuevoTotal);
+            if (linea === 'Reproductora' && tot !== null && (toNum(p.HuevoIncubable) || 0) + (toNum(p.HuevoFarfaro) || 0) > tot) {
+                throw new Error('El huevo incubable más el fárfaro no pueden ser más que el huevo total.');
+            }
             const inc = toNum(p.HuevoIncubable), nac = toNum(p.Nacimiento);
             if (inc !== null && nac !== null && nac > inc) throw new Error('Los nacimientos no pueden ser más que los huevos incubables.');
             await save('saveRegistro', payload, reg ? 'Registro actualizado.' : 'Registro guardado.', { snapshot: false });
@@ -3534,6 +3621,7 @@ async function openRegistroModal(reg = null) {
     });
     const form = $('#modal form');
     if (reg && form?.elements.NumeroAves) form.elements.NumeroAves.dataset.reg = '1';
+    if (reg && form?.elements.NumeroAvesMachos) form.elements.NumeroAvesMachos.dataset.reg = '1';
     if (reg) syncEdadRegistro(form, loteById(reg.LoteID), reg.Fecha);
     else if (form) syncEdadRegistro(form, loteDeUbicacion(form.NaveID.value, form.Fecha.value), form.Fecha.value);
     await promesa;
@@ -3590,6 +3678,7 @@ async function openVariasGalerasModal() {
     if (!granjas.length) return toast(`No hay granjas con línea de ${linea.toLowerCase()} donde registrar.`, 'error');
     const pre = varias() && state.f.granjas.length === 1 && granjas.some(g => g.GranjaID === state.f.granjas[0]) ? state.f.granjas[0] : (state.granjaId || granjas[0].GranjaID);
     const campos = camposVariasGaleras(linea);
+    const repro = linea === 'Reproductora';
     let filas = null, revision = null;
     const granjaSel = granjas.length > 1
         ? `<label class="field"><span>Granja</span><select name="GranjaID">${granjas.map(g => `<option value="${esc(g.GranjaID)}"${g.GranjaID === pre ? ' selected' : ''}>${esc(g.NombreGranja)}</option>`).join('')}</select></label>`
@@ -3682,8 +3771,32 @@ async function openVariasGalerasModal() {
         grid.innerHTML = `<h3>${ico('table')}2. Escriba los datos</h3>
             <p class="muted center">${filas.length} ${filas.length === 1 ? 'fila' : 'filas'} · ${dias} ${dias === 1 ? 'día' : 'días'} · deje vacía la fila de un día que no registró.</p>
             ${sinLote.length ? alertBox('warn', 'alert-triangle', `${sinLote.length} ${sinLote.length === 1 ? 'fila no tiene' : 'filas no tienen'} un lote activo ese día: esas darán error al revisar. Revise las fechas de sus lotes.`) : ''}
-            <div class="table-wrap import-tabla"><table><thead><tr><th class="sticky-col">Galera</th><th>Fecha</th>${campos.map(c => `<th>${esc(etiquetaCampo(c))}<br><button type="button" class="btn btn-sm" data-vg-copiar="${esc(c.k)}" title="Copiar el valor de la primera fila a todas">${ico('copy')}Copiar abajo</button></th>`).join('')}</tr></thead>
-            <tbody>${filas.map((r, i) => `<tr data-vg-fila="${i}"><td class="sticky-col">${esc(r.etiqueta)}${r.lote ? `<br><span class="muted small">lote ${esc(r.lote)}</span>` : ''}</td><td>${esc(fmtDate(r.fecha))}</td>${campos.map(c => `<td>${celdaVariasGaleras(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+            <p class="muted center small">"${repro ? 'Hembras / machos' : 'Aves'} del día anterior" y la edad salen de lo ya guardado: no descuentan lo que escriba en esta cuadrícula.</p>
+            <div class="table-wrap import-tabla"><table><thead><tr><th class="sticky-col">Galera</th><th>Fecha</th><th>${repro ? 'Hembras / machos del día anterior' : 'Aves del día anterior'}</th><th>Edad (semanas)</th>${campos.map(c => `<th>${esc(etiquetaCampo(c))}<br><button type="button" class="btn btn-sm" data-vg-copiar="${esc(c.k)}" title="Copiar el valor de la primera fila a todas">${ico('copy')}Copiar abajo</button></th>`).join('')}</tr></thead>
+            <tbody>${filas.map((r, i) => `<tr data-vg-fila="${i}"><td class="sticky-col">${esc(r.etiqueta)}${r.lote ? `<br><span class="muted small">lote ${esc(r.lote)}</span>` : ''}</td><td>${esc(fmtDate(r.fecha))}</td><td class="num" data-vg-aves="${i}">…</td><td class="num" data-vg-edad="${i}">…</td>${campos.map(c => `<td>${celdaVariasGaleras(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+        pintarAvesDelDia(filas);
+    };
+    // Aves vivas al cierre del día anterior y edad del lote de cada fila (pedido del cliente, 4.4.0).
+    const pintarAvesDelDia = async (lista) => {
+        const poner = (i, aves, edad) => {
+            const a = grid.querySelector(`[data-vg-aves="${i}"]`), e = grid.querySelector(`[data-vg-edad="${i}"]`);
+            if (a) a.textContent = aves;
+            if (e) e.textContent = edad;
+        };
+        const conLote = lista.map((r, i) => ({ r, i })).filter(x => !x.r.sinLote);
+        lista.forEach((r, i) => { if (r.sinLote) poner(i, '—', '—'); });
+        if (!conLote.length) return;
+        try {
+            const res = await api('getAvesDelDia', { Linea: linea, filas: conLote.map(({ r }) => (r.loteId ? { LoteID: r.loteId, Fecha: r.fecha } : { NaveID: r.naveId, Fecha: r.fecha })) });
+            if (filas !== lista) return;   // se volvió a armar mientras llegaba la respuesta
+            conLote.forEach(({ i }, j) => {
+                const x = res.filas[j] || {};
+                const n = v => (v === '' || v === undefined ? '—' : nf.format(Number(v)));
+                poner(i, repro ? `${n(x.aves)} / ${n(x.machos)}` : n(x.aves), x.edad === '' || x.edad === undefined ? '—' : fmtNum(Number(x.edad)));
+            });
+        } catch {
+            if (filas === lista) conLote.forEach(({ i }) => poner(i, '—', '—'));
+        }
     };
     form.addEventListener('change', (e) => {
         if (e.target.matches('[data-vg-todas]')) {
@@ -3796,6 +3909,7 @@ function pzRender() {
     const st = statsMuestra(pz.pesos);
     const f = v => new Intl.NumberFormat('es-GT', { maximumFractionDigits: pz.unidad === 'g' ? 1 : 3 }).format(v);
     // Comparación en vivo con el peso esperado de la línea genética (en la unidad de captura).
+    // Las curvas de reproductora son de hembra: los machos no se comparan con ellas (4.4.0).
     const esp = pz.tipo === 'huevo' ? null : pz.esperado;
     const promG = st ? st.prom * factorDe(pz.unidad) : null;
     const comparacion = st && esp ? (() => {
@@ -3844,8 +3958,15 @@ async function openPesajeModal(pes = null) {
     pz = pes
         ? { editando: true, tipo, unidad: pes.Unidad || 'g', muestra: toNum(pes.Muestra) || 0, pesos: String(pes.Pesos || '').split(',').map(Number).filter(Number.isFinite) }
         : { editando: false, tipo, unidad: state.unidad === 'g' || tipo === 'huevo' ? 'g' : state.unidad, muestra: 100, pesos: [] };
+    pz.macho = pes?.Sexo === 'Macho';
+    // Reproductora (4.4.0): se pesan hembras o machos; cada uno va a su columna del registro del día.
+    const sexoHtml = linea !== 'Reproductora' ? ''
+        : pes ? `<label class="field"><span>Aves pesadas</span><input value="${pz.macho ? 'Machos' : 'Hembras'}" readonly></label>`
+            : `<label class="field"><span>Aves pesadas <span class="req">*</span></span><select name="Sexo" data-change="pz-sexo"><option value="Hembra">Hembras</option><option value="Macho">Machos</option></select>
+                <small class="field-hint">Un pesaje de hembras y otro de machos por galera y día.</small></label>`;
     const body = `<section class="form-section"><div class="form-grid">${ubic}</div></section>
         <section class="form-section"><h3>${ico('list-checks')}Muestra</h3><div class="form-grid">
+            ${sexoHtml}
             <label class="field"><span>Unidad de pesaje <span class="req">*</span></span><select name="Unidad" data-change="pz-config">${Object.keys(UNIDADES).map(u => `<option value="${u}"${u === pz.unidad ? ' selected' : ''}>${UNIDAD_NOMBRE[u]} (${u})</option>`).join('')}</select>
                 <small class="field-hint">Se usa para toda la muestra.</small></label>
             <label class="field"><span>Tamaño de la muestra <span class="req">*</span></span><input type="number" name="Muestra" min="1" max="${state.db.maxMuestra}" step="1" inputmode="numeric" required value="${pz.muestra}" data-change="pz-config">
@@ -3885,16 +4006,16 @@ async function openPesajeModal(pes = null) {
             }
             const payload = { Unidad: pz.unidad, Muestra: pz.muestra, Pesos: pz.pesos };
             if (pes) Object.assign(payload, { PesajeID: pes.PesajeID, justificacion: fd.get('justificacion') });
-            else Object.assign(payload, { Linea: linea, NaveID: fd.get('NaveID'), Fecha: fd.get('Fecha') });
+            else Object.assign(payload, { Linea: linea, NaveID: fd.get('NaveID'), Fecha: fd.get('Fecha') }, fd.get('Sexo') ? { Sexo: fd.get('Sexo') } : {});
             await save('savePesaje', payload, pes ? 'Pesaje actualizado.' : 'Pesaje guardado.', { snapshot: false });
             if (!pes) borrarBorrador(payload.NaveID, payload.Fecha);
         },
     });
     const form = $('#modal form');
-    if (!pes && form) { pz.naveId = form.NaveID.value; pz.fecha = form.Fecha.value; pz.esperado = esperadoPesaje(pz.naveId, pz.fecha); }
+    if (!pes && form) { pz.naveId = form.NaveID.value; pz.fecha = form.Fecha.value; pz.esperado = esperadoPesaje(pz.naveId, pz.fecha, pz.macho); }
     if (pes) {
         const l = loteById(pes.LoteID);
-        pz.esperado = l ? esperado(l.LineaGenetica, tipoEstandar(pes.Linea), edadDias(l, pes.Fecha)) : null;
+        pz.esperado = l ? esperado(l.LineaGenetica, pz.macho ? 'ReproductoraMacho' : tipoEstandar(pes.Linea), edadDias(l, pes.Fecha)) : null;
     }
     pzRender();
     $('#pz-input')?.focus();
@@ -4064,13 +4185,17 @@ async function openLoteModal(naveId, lote = null, previo = null) {
     // de varias naves, las aves de cada una (el total es su suma).
     const libres = lote ? [] : navesActivas(n.GranjaID, n.Linea).filter(x => !loteActivo(x.n.NaveID));
     const varias = lote ? navesDelLote(lote) : [];
+    // Reproductora (4.4.0): hembras y machos por separado; las aves de antes son las hembras.
+    const repro = n.Linea === 'Reproductora';
+    const inputMachos = (nombre, valor, etiqueta) => (repro ? `<input type="number" name="${nombre}" min="0" step="1" inputmode="numeric" placeholder="Machos" aria-label="${esc(etiqueta)}" value="${esc(valor || '')}">` : '');
     const avesHtml = lote && varias.length > 1
-        ? `<div class="span-all"><span class="field-label">Aves que entraron a cada nave</span><div class="form-grid">${varias.map(x => `<label class="field"><span>${esc(naveById(x.NaveID)?.Nombre || '')}${x.Hasta ? ' (salió)' : ''}</span>
-            <input type="number" name="aves-${esc(x.NaveID)}" min="0" step="1" inputmode="numeric" value="${esc(x.AvesIniciales || '')}"></label>`).join('')}</div></div>`
-        : lote ? `<label class="field"><span>Aves iniciales</span><input type="number" name="AvesIniciales" min="0" step="1" inputmode="numeric" value="${esc(lote.AvesIniciales || '')}"></label>`
-        : `<div class="span-all"><span class="field-label">Naves (galeras) del lote y aves que entraron a cada una <span class="req">*</span></span>
+        ? `<div class="span-all"><span class="field-label">${repro ? 'Hembras y machos que entraron a cada nave' : 'Aves que entraron a cada nave'}</span><div class="form-grid">${varias.map(x => `<label class="field"><span>${esc(naveById(x.NaveID)?.Nombre || '')}${x.Hasta ? ' (salió)' : ''}</span>
+            <input type="number" name="aves-${esc(x.NaveID)}" min="0" step="1" inputmode="numeric"${repro ? ' placeholder="Hembras"' : ''} value="${esc(x.AvesIniciales || '')}">${inputMachos(`machos-${x.NaveID}`, x.AvesInicialesMachos, `Machos en ${naveById(x.NaveID)?.Nombre || ''}`)}</label>`).join('')}</div></div>`
+        : lote ? `<label class="field"><span>${repro ? 'Hembras iniciales' : 'Aves iniciales'}</span><input type="number" name="AvesIniciales" min="0" step="1" inputmode="numeric" value="${esc(lote.AvesIniciales || '')}"></label>
+            ${repro ? `<label class="field"><span>Machos iniciales</span><input type="number" name="AvesInicialesMachos" min="0" step="1" inputmode="numeric" value="${esc(lote.AvesInicialesMachos || '')}"></label>` : ''}`
+        : `<div class="span-all"><span class="field-label">Naves (galeras) del lote y ${repro ? 'hembras y machos' : 'aves'} que entraron a cada una <span class="req">*</span></span>
             <div class="lote-naves">${libres.map(({ s, n: nv }) => `<label class="lote-nave"><span class="check"><input type="checkbox" name="nave" value="${esc(nv.NaveID)}"${nv.NaveID === n.NaveID ? ' checked' : ''}> ${esc(s.Nombre)} / ${esc(nv.Nombre)}</span>
-                <input type="number" name="aves-${esc(nv.NaveID)}" min="0" step="1" inputmode="numeric" placeholder="Aves" aria-label="Aves en ${esc(nv.Nombre)}"></label>`).join('')}</div>
+                <input type="number" name="aves-${esc(nv.NaveID)}" min="0" step="1" inputmode="numeric" placeholder="${repro ? 'Hembras' : 'Aves'}" aria-label="${repro ? 'Hembras' : 'Aves'} en ${esc(nv.Nombre)}">${inputMachos(`machos-${nv.NaveID}`, '', `Machos en ${nv.Nombre}`)}</label>`).join('')}</div>
             <small class="field-hint">Un lote puede ocupar varias naves (por ejemplo, el lote 52 en las galeras 5 y 6). Cada nave tiene un solo lote a la vez.</small></div>
             <label class="field span-all"><span>Forma de registro diario</span><select name="Registro"><option value="Nave">Por nave (cada galera por separado; la app suma el lote)</option><option value="Lote">Por lote (un solo total del lote cada día)</option></select>
                 <small class="field-hint">Por nave guarda el detalle de cada galera. Por lote, se registra el total del día sin sumar a mano.</small></label>`;
@@ -4091,14 +4216,15 @@ async function openLoteModal(naveId, lote = null, previo = null) {
             const p = formPayload(fd);
             const otro = !lote && fd.get('otro');
             delete p.otro;
-            Object.keys(p).filter(k => k.startsWith('aves-') || k === 'nave').forEach(k => delete p[k]);
+            Object.keys(p).filter(k => k.startsWith('aves-') || k.startsWith('machos-') || k === 'nave').forEach(k => delete p[k]);
+            const conMachos = (x, id) => (repro ? { ...x, AvesInicialesMachos: fd.get('machos-' + id) ?? '' } : x);
             if (lote) {
                 p.LoteID = lote.LoteID;
-                if (varias.length > 1) p.Naves = varias.map(x => ({ NaveID: x.NaveID, AvesIniciales: fd.get('aves-' + x.NaveID) }));
+                if (varias.length > 1) p.Naves = varias.map(x => conMachos({ NaveID: x.NaveID, AvesIniciales: fd.get('aves-' + x.NaveID) }, x.NaveID));
             } else {
                 const elegidas = fd.getAll('nave');
                 if (!elegidas.length) throw new Error('Elija al menos una nave para el lote.');
-                p.Naves = elegidas.map(id => ({ NaveID: id, AvesIniciales: fd.get('aves-' + id) }));
+                p.Naves = elegidas.map(id => conMachos({ NaveID: id, AvesIniciales: fd.get('aves-' + id) }, id));
                 if (elegidas.length > 1 && p.Naves.some(x => !x.AvesIniciales)) throw new Error('Con varias naves, escriba las aves que entraron a cada una.');
             }
             await save('saveLote', p, lote ? 'Lote actualizado.' : `Lote ${p.NumeroLote} iniciado.`);
@@ -4118,18 +4244,20 @@ async function lotesNavesModal(lote) {
     const vigentes = filas.filter(x => !x.Hasta);
     const libres = navesActivas(lote.GranjaID, lote.Linea).filter(x => !loteActivo(x.n.NaveID));
     const forma = modoEn(lote, today());
+    const repro = lote.Linea === 'Reproductora';
     await openModal({
         title: `Naves del lote ${lote.NumeroLote}`, wide: true, cancelLabel: 'Cerrar',
-        body: `<div class="table-wrap"><table><thead><tr><th>Nave</th><th class="num">Aves al entrar</th><th>Desde</th><th>Salió</th><th></th></tr></thead><tbody>
-            ${filas.map(x => `<tr><td>${esc(naveById(x.NaveID)?.Nombre || '—')}</td><td class="num">${esc(fmtNum(x.AvesIniciales) || '—')}</td><td>${esc(fmtDate(x.Desde))}</td>
-                <td>${x.Hasta ? `${esc(fmtDate(x.Hasta))}${x.AvesSalida ? ` (${esc(fmtNum(x.AvesSalida))} aves)` : ''}` : '—'}</td>
+        body: `<div class="table-wrap"><table><thead><tr><th>Nave</th><th class="num">${repro ? 'Hembras / machos al entrar' : 'Aves al entrar'}</th><th>Desde</th><th>Salió</th><th></th></tr></thead><tbody>
+            ${filas.map(x => `<tr><td>${esc(naveById(x.NaveID)?.Nombre || '—')}</td><td class="num">${esc(fmtNum(x.AvesIniciales) || '—')}${repro ? ` / ${esc(fmtNum(x.AvesInicialesMachos) || '—')}` : ''}</td><td>${esc(fmtDate(x.Desde))}</td>
+                <td>${x.Hasta ? `${esc(fmtDate(x.Hasta))}${x.AvesSalida ? ` (${esc(fmtNum(x.AvesSalida))} ${repro ? 'hembras' : 'aves'}${repro && x.AvesSalidaMachos ? `, ${esc(fmtNum(x.AvesSalidaMachos))} machos` : ''})` : ''}` : '—'}</td>
                 <td>${!x.Hasta && vigentes.length > 1 && lote.Estado === 'Activo' ? `<button type="button" class="btn btn-sm" data-action="sacar-nave" data-lote="${esc(lote.LoteID)}" data-id="${esc(x.NaveID)}">Sacar</button>` : ''}</td></tr>`).join('')}
             </tbody></table></div>
             <p class="center">Se registra <strong>${forma === 'Lote' ? 'por lote (todas sus naves juntas)' : 'por nave'}</strong>${lote.RegistroDesde ? ` desde el ${esc(fmtDate(lote.RegistroDesde))}` : ''}.
                 ${lote.Estado === 'Activo' ? `<button type="button" class="btn btn-sm" data-action="forma-lote" data-id="${esc(lote.LoteID)}">Cambiar la forma de registro</button>` : ''}</p>
             ${lote.Estado === 'Activo' && libres.length ? `<section class="form-section"><h3>${ico('plus')}Agregar una nave al lote</h3><div class="form-grid" data-agregar-nave>
                 <label class="field"><span>Nave</span><select name="NaveNueva">${libres.map(({ s, n }) => `<option value="${esc(n.NaveID)}">${esc(s.Nombre)} / ${esc(n.Nombre)}</option>`).join('')}</select></label>
-                <label class="field"><span>Aves que entran</span><input type="number" name="AvesNueva" min="1" step="1" inputmode="numeric"></label>
+                <label class="field"><span>${repro ? 'Hembras que entran' : 'Aves que entran'}</span><input type="number" name="AvesNueva" min="${repro ? 0 : 1}" step="1" inputmode="numeric"></label>
+                ${repro ? '<label class="field"><span>Machos que entran</span><input type="number" name="MachosNueva" min="0" step="1" inputmode="numeric"></label>' : ''}
                 <label class="field"><span>Desde</span><input type="date" name="DesdeNueva" min="${esc(lote.FechaInicio)}" max="${today()}" value="${today()}"></label>
                 <div class="row row-center span-all"><button type="button" class="btn btn-primary" data-action="agregar-nave-lote" data-id="${esc(lote.LoteID)}">${ico('plus')}Agregar nave</button></div></div></section>` : ''}`,
     });
@@ -4138,9 +4266,10 @@ async function lotesNavesModal(lote) {
 async function agregarNaveLote(el) {
     const box = el.closest('[data-agregar-nave]');
     const v = k => box.querySelector(`[name="${k}"]`).value;
-    if (!v('AvesNueva')) { toast('Escriba las aves que entran a la nave.', 'error'); return; }
+    const machos = box.querySelector('[name="MachosNueva"]')?.value || '';
+    if (!v('AvesNueva') && !machos) { toast('Escriba las aves que entran a la nave.', 'error'); return; }
     closeModal();
-    await save('agregarNaveLote', { LoteID: el.dataset.id, NaveID: v('NaveNueva'), AvesIniciales: v('AvesNueva'), Desde: v('DesdeNueva') }, 'Nave agregada al lote.');
+    await save('agregarNaveLote', { LoteID: el.dataset.id, NaveID: v('NaveNueva'), AvesIniciales: v('AvesNueva') || '0', AvesInicialesMachos: machos, Desde: v('DesdeNueva') }, 'Nave agregada al lote.');
 }
 
 async function sacarNaveModal(loteId, naveId) {
@@ -4149,7 +4278,8 @@ async function sacarNaveModal(loteId, naveId) {
     await openModal({
         title: `Sacar ${naveById(naveId)?.Nombre || 'la nave'} del lote ${lote.NumeroLote}`, submitLabel: 'Sacar nave',
         body: `<div class="form-grid"><label class="field"><span>Libre desde <span class="req">*</span></span><input type="date" name="Hasta" required min="${esc(lote.FechaInicio)}" max="${today()}" value="${today()}"></label>
-            ${porLote ? '<label class="field"><span>Aves que salen con la nave <span class="req">*</span></span><input type="number" name="AvesSalida" min="0" step="1" inputmode="numeric" required></label>'
+            ${porLote ? `<label class="field"><span>${lote.Linea === 'Reproductora' ? 'Hembras' : 'Aves'} que salen con la nave <span class="req">*</span></span><input type="number" name="AvesSalida" min="0" step="1" inputmode="numeric" required></label>
+                ${lote.Linea === 'Reproductora' && toNum(lote.AvesInicialesMachos) ? '<label class="field"><span>Machos que salen con la nave</span><input type="number" name="AvesSalidaMachos" min="0" step="1" inputmode="numeric"></label>' : ''}`
                 : '<p class="muted span-all">Salen las aves que le quedaban a la nave según sus registros.</p>'}
             ${justField()}</div>`,
         onSubmit: async fd => save('sacarNaveLote', { LoteID: loteId, NaveID: naveId, ...formPayload(fd) }, 'La nave quedó libre.'),
@@ -4556,13 +4686,16 @@ function columnasImport(tipo, granjaId, linea) {
         const listaDe = t => state.db.listas.filter(x => x.Tipo === t).map(x => x.Valor);
         return ubic.concat(camposEntrada(linea).filter(c => !c.peso).map((c) => {
             const auto = c.k === 'NumeroAves' && linea !== 'Incubadora' ? 'Déjelo vacío si el lote tiene aves iniciales: se calcula solo.'
-                : c.k === 'EdadSemanas' ? 'Déjelo vacío si el lote tiene edad inicial: se calcula sola.' : '';
-            return { k: c.k, l: c.l, t: c.t === 'entero' || c.t === 'numero' ? 'num' : c.t === 'fecha' ? 'date' : c.t === 'textoLargo' ? 'wrap' : 'text',
+                : c.k === 'NumeroAvesMachos' ? 'Déjelo vacío si el lote tiene machos iniciales: se calcula solo.'
+                    : c.k === 'EdadSemanas' ? 'Déjelo vacío si el lote tiene edad inicial: se calcula sola.' : '';
+            // alias: el encabezado de antes (Reproductora 4.4.0 renombró los campos de hembras), para que una plantilla vieja siga entrando.
+            return { k: c.k, l: c.l, alias: c.alias, t: c.t === 'entero' || c.t === 'numero' ? 'num' : c.t === 'fecha' ? 'date' : c.t === 'textoLargo' ? 'wrap' : 'text',
                 entero: c.t === 'entero', min: c.min, max: c.max, lista: c.lista ? listaDe(c.lista) : null, ayuda: auto };
         }));
     }
     if (tipo === 'pesaje') {
         return ubic.concat([{ k: 'Unidad', l: 'Unidad de los pesos *', t: 'text', lista: unidades, ayuda: 'g, kg o lb.' }],
+            linea === 'Reproductora' ? [{ k: 'Sexo', l: 'Aves pesadas', t: 'text', lista: ['Hembras', 'Machos'], ayuda: 'Hembras o Machos (vacío = hembras).' }] : [],
             Array.from({ length: AVES_PLANTILLA.pesaje }, (_, i) => ({ k: `Ave${i + 1}`, l: `Ave ${i + 1}`, t: 'num', min: 0, max: 100000, ave: true })));
     }
     if (tipo === 'lectura') {
@@ -4655,7 +4788,11 @@ async function leerImport(archivo, tipo, granjaId, linea) {
     if (iEnc < 0) throw new Error(`No se encontró la fila de encabezados ("${cols[0].l.replace(' *', '')}"). Use la plantilla de este tipo de dato.`);
     const enc = hoja.filas[iEnc].map(limpiaEnc);
     const idx = {};
-    cols.forEach((c) => { const j = enc.indexOf(limpiaEnc(c.l)); if (j >= 0) idx[c.k] = j; });
+    cols.forEach((c) => {
+        let j = enc.indexOf(limpiaEnc(c.l));
+        if (j < 0 && c.alias) j = enc.indexOf(limpiaEnc(c.alias));
+        if (j >= 0) idx[c.k] = j;
+    });
     const faltan = cols.filter(c => !c.ave && idx[c.k] === undefined && c.l.includes('*'));
     if (faltan.length) throw new Error(`Faltan columnas en el archivo: ${faltan.map(c => c.l.replace(' *', '')).join(', ')}. Use la plantilla de este tipo de dato.`);
     const colsAve = enc.map((h, j) => ({ h, j })).filter(x => /^ave \d+$/.test(x.h)).sort((a, b) => Number(a.h.slice(4)) - Number(b.h.slice(4)));
@@ -4687,6 +4824,11 @@ async function leerImport(archivo, tipo, granjaId, linea) {
                 p.Muestra = valores.length;
                 if (tipo === 'pesaje') {
                     Object.assign(p, { Unidad: String(val('Unidad')).trim().toLowerCase(), Pesos: valores.map(Number) });
+                    if (linea === 'Reproductora') {
+                        const sx = norm(val('Sexo'));
+                        if (sx && !/^(hembras?|machos?)$/.test(sx)) throw new Error(`"Aves pesadas" debe decir Hembras o Machos, no "${val('Sexo')}".`);
+                        p.Sexo = /^macho/.test(sx) ? 'Macho' : 'Hembra';
+                    }
                 } else {
                     const m = metodos.get(norm(val('Metodo')));
                     if (!m) throw new Error(val('Metodo') ? `Método no encontrado: "${val('Metodo')}".` : 'Falta la enfermedad y el método.');
@@ -5573,6 +5715,13 @@ const INPUTS = {
 const CHANGES = {
     'granja-activa': (el) => { state.granjaId = el.value; state.f.sector = ''; state.f.nave = ''; ensureLinea(ctxIds()); render(); },
     'f-sector': el => setFiltro({ sector: el.value, nave: '' }),
+    'pz-sexo': (el) => {
+        if (!pz) return;
+        pz.macho = el.value === 'Macho';
+        // Machos: se comparan con la curva de macho reproductor de la guía (si la publica).
+        if (pz.naveId) pz.esperado = esperadoPesaje(pz.naveId, pz.fecha || today(), pz.macho);
+        pzRender();
+    },
     'f-nave': el => setFiltro({ nave: el.value }),
     'f-lote': el => setFiltro({ lote: el.value }),
     'f-genetica': el => setFiltro({ genetica: el.value, lote: '' }),
@@ -5582,7 +5731,7 @@ const CHANGES = {
         const fecha = f.Fecha ? f.Fecha.value : today();
         if (box) box.innerHTML = infoUbicacion(f.NaveID.value, fecha || today());
         syncEdadRegistro(f, loteDeUbicacion(f.NaveID.value, fecha || today()), fecha || today());
-        if (pz) pz.esperado = esperadoPesaje(f.NaveID.value, fecha || today());
+        if (pz) pz.esperado = esperadoPesaje(f.NaveID.value, fecha || today(), pz.macho);
         srRender(f, { metodos: true });
         if (pz && !pz.editando) {
             pz.naveId = f.NaveID.value; pz.fecha = fecha;

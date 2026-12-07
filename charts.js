@@ -18,6 +18,8 @@ export const PALETTE = {
     rango: '#3DBCA5',         // rango de la guía: banda verde clara
     // Escala ordinal (claro → oscuro) para categorías con orden (tamaños de huevo, etapas): el degradado verde del logo.
     o1: '#3DBCA5', o2: '#00A388', o3: '#0A6F78', o4: '#0B2545',
+    // Quinto tamaño de huevo (jumbo, 4.4.0): maíz de la marca, para que se distinga del extragrande.
+    o5: '#E0A100',
     // Series sin orden (naves, granjas), en el orden del manual: azul noche, verde dato, maíz, verde profundo;
     // si hay más de 4 (el manual pide máximo 4), siguen pizarra y maíz oscuro.
     cat: ['#0B2545', '#00A388', '#E0A100', '#0A6F78', '#5B6B80', '#8A6500'],
