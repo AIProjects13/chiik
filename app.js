@@ -49,6 +49,14 @@ const ROLES = { ADMIN: 'ADMIN', ADMIN_EMPRESA: 'ADMIN_EMPRESA', REPRESENTANTE: '
 const ROLE_LABEL = { ADMIN: 'Plataforma', ADMIN_EMPRESA: 'Administrador de empresa', REPRESENTANTE: 'Representante' };
 const LINEAS = ['Reproductora', 'Incubadora', 'Engorde', 'Postura'];
 const LINEA_ICON = { Reproductora: 'bird', Incubadora: 'archive', Engorde: 'drumstick', Postura: 'egg' };
+/** Guía PDF de carga diaria de cada línea (2 hojas). Vive en web/guias/ del sitio de la app; dirección completa
+ *  para que el mismo enlace sirva también en la demo de ventas.chiikgt.com. */
+const GUIAS_URL = 'https://www.chiikgt.com/guias/';
+function botonGuia(linea, chico = false) {
+    if (!LINEAS.includes(linea)) return '';
+    const f = `guia-carga-diaria-${linea.toLowerCase()}.pdf`;
+    return `<a class="btn${chico ? ' btn-sm' : ''}" href="${GUIAS_URL}${f}" download="CHIIK - Guía de carga diaria - ${esc(linea)}.pdf" target="_blank" rel="noopener" title="Paso a paso de lo que se carga cada día en ${esc(linea.toLowerCase())}">${ico('download')}Guía de carga diaria (PDF)</a>`;
+}
 const SECCION_ICON = {
     'Información de origen': 'globe',
     'Información de incubadora': 'egg',
@@ -1659,7 +1667,7 @@ function viewRegistros() {
 
     const linea = state.linea;
     const aviso = sinEstructura(linea);
-    const nuevo = aviso || `<div class="row row-center"><button type="button" class="btn btn-primary" data-action="new-registro">${ico('plus')}Nuevo registro de ${linea.toLowerCase()}</button><button type="button" class="btn" data-action="new-registro-varias">${ico('table')}Varias galeras a la vez</button>${botonImportar('registro')}${botonFormatoSemanal(linea)}</div>`;
+    const nuevo = aviso || `<div class="row row-center"><button type="button" class="btn btn-primary" data-action="new-registro">${ico('plus')}Nuevo registro de ${linea.toLowerCase()}</button><button type="button" class="btn" data-action="new-registro-varias">${ico('table')}Varias galeras a la vez</button>${botonImportar('registro')}${botonFormatoSemanal(linea)}${botonGuia(linea)}</div>`;
     const r = need('getRegistros', registrosPayload({ incluirEliminados: isAdmin() && state.f.eliminados ? true : undefined }));
     if (!r) return head + nuevo + loadingBlock(1);
     if (!r.ok) return head + nuevo + errorBlock(r);
@@ -2016,6 +2024,7 @@ function lineaCard(g, linea) {
                 <button type="button" class="btn btn-sm" data-action="estado-perfil" data-id="${esc(p.PerfilID)}">${ico(activa ? 'circle-pause' : 'circle-play')}${activa ? 'Suspender línea' : 'Activar línea'}</button>
                 <button type="button" class="btn btn-sm btn-danger" data-action="delete-perfil" data-id="${esc(p.PerfilID)}">${ico('trash')}Eliminar línea</button></div>` : ''}</div>
         </details>
+        <div class="row row-center">${botonGuia(linea, true)}</div>
         <div class="estructura">
             <div class="row row-between"><h3 class="estructura-titulo">${ico('layout-grid')}Sectores y naves</h3>
                 ${activa ? `<button type="button" class="btn btn-sm" data-action="new-sector" data-granja="${esc(g.GranjaID)}" data-linea="${linea}">${ico('plus')}Nuevo sector</button>` : ''}</div>
